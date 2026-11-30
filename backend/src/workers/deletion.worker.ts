@@ -7,16 +7,19 @@
  * DSGVO-konformer Ablauf pro Dokument:
  *  1. Status → LOESCHVORMERKUNG  (atomarer Lock gegen Race-Condition)
  *  2. Alle physischen Dateien auf Disk sicher überschreiben + löschen
- *  3. Datenbankfelder bereinigen (Pfad, Name → "[gelöscht]")
+ *  3. Datenbankfelder bereinigen (Pfad, Name → "[gelöscht]", Titel neutralisiert)
  *  4. Status → GELOESCHT, geloescht_am = NOW()
  *  5. Unveränderlichen Audit-Log-Eintrag schreiben
  *
- * Die Metadaten (Titel, Kategorie, Zeitpunkte) bleiben erhalten –
- * sie sind für die DSGVO-Nachweispflicht erforderlich.
+ * Nur Kategorie und Zeitpunkte bleiben im Klartext erhalten – das reicht für
+ * die DSGVO-Nachweispflicht. Titel, Alias, Volltext, Beschreibung, Aktenzeichen,
+ * Tags, Dateiname und E-Mail-Kopf können personenbezogene Daten enthalten
+ * (z. B. Namen im Titel oder im extrahierten Volltext) und werden deshalb
+ * mitgelöscht statt nur die Datei auf der Platte.
  */
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, DokumentStatus, AuditAktion } from "@prisma/client";
+import { PrismaClient, DokumentStatus, AuditAktion, Prisma } from "@prisma/client";
 import { abgelaufeneThemenLoeschen } from "../lib/themenakte.js";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -28,7 +31,6 @@ import cron from "node-cron";
 // ----------------------------------------------------------------
 type PendingDoc = {
   id:          string;
-  titel:       string;
   kategorie:   string;
   status:      string;
   speicherpfad: string;
@@ -42,7 +44,10 @@ type PendingDoc = {
 
 type ErgebnisEintrag = {
   id:            string;
-  titel:         string;
+  // Keine Namen oder sonstigen Inhalte ins Betriebslog – nur die Kategorie,
+  // damit die Konsolen-/Docker-Logs nicht zum Ersatz-Leck fuer den gerade
+  // neutralisierten Titel werden.
+  kategorie:     string;
   erfolg:        boolean;
   geloeschteDateien: number;
   fehler?:       string;
@@ -83,7 +88,7 @@ export class DeletionWorker {
           if (ergebnis.erfolg) {
             geloescht++;
             console.log(
-              `[DeletionWorker] ✓ ${ergebnis.titel} (${ergebnis.id}) ` +
+              `[DeletionWorker] ✓ ${ergebnis.kategorie} (${ergebnis.id}) ` +
               `– ${ergebnis.geloeschteDateien} Datei(en) entfernt`
             );
           } else {
@@ -158,7 +163,7 @@ export class DeletionWorker {
 
       // Ein anderer Prozess hat dieses Dokument bereits übernommen
       if (locked.count === 0 && doc.status !== DokumentStatus.LOESCHVORMERKUNG) {
-        return { id: doc.id, titel: doc.titel, erfolg: true, geloeschteDateien: 0 };
+        return { id: doc.id, kategorie: doc.kategorie, erfolg: true, geloeschteDateien: 0 };
       }
 
       // ── Schritt 2: Physische Dateien löschen ─────────────────────
@@ -188,6 +193,18 @@ export class DeletionWorker {
           // Pfad-Referenzen entfernen – Datei existiert nicht mehr
           speicherpfad: "[gelöscht]",
           verschlPfad:  "[gelöscht]",
+          // Titel/Alias können Namen enthalten (z. B. "Abmahnung Herr Müller") und
+          // bleiben sonst dauerhaft im Audit-Log sichtbar (routes/audit.ts) – deshalb
+          // neutralisieren statt wie Kategorie/Zeitpunkte im Klartext zu belassen.
+          titel:        `[gelöscht] ${doc.kategorie}`,
+          alias:        null,
+          dateiname:    "[gelöscht]",
+          textinhalt:   null,
+          beschreibung: null,
+          aktenzeichen: null,
+          tags:         [],
+          inboxQuelle:  null,
+          emailKopf:    Prisma.DbNull,
         },
       });
 
@@ -206,13 +223,13 @@ export class DeletionWorker {
         },
       });
 
-      return { id: doc.id, titel: doc.titel, erfolg: true, geloeschteDateien };
+      return { id: doc.id, kategorie: doc.kategorie, erfolg: true, geloeschteDateien };
 
     } catch (err) {
       // Status zurück auf LOESCHVORMERKUNG lassen – nächster Lauf versucht es erneut
       return {
         id:                doc.id,
-        titel:             doc.titel,
+        kategorie:         doc.kategorie,
         erfolg:            false,
         geloeschteDateien,
         fehler:            err instanceof Error ? err.message : String(err),
