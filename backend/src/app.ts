@@ -4,7 +4,7 @@
  * app.inject() ansprechen können, ohne einen Port zu öffnen.
  */
 
-import Fastify, { FastifyInstance, RouteOptions } from "fastify";
+import Fastify, { FastifyInstance, FastifyRequest, RouteOptions } from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import jwt from "@fastify/jwt";
@@ -80,7 +80,19 @@ export async function baueApp(optionen: AppOptionen = {}): Promise<FastifyInstan
   const proxyStationen = Number.isInteger(proxyStationenWert) && proxyStationenWert >= 0 ? proxyStationenWert : 2;
 
   const app = Fastify({
-    logger: optionen.logger === false ? false : { level: process.env.NODE_ENV === "production" ? "info" : "debug" },
+    logger: optionen.logger === false ? false : {
+      level: process.env.NODE_ENV === "production" ? "info" : "debug",
+      // Fastifys Standard-Request-Log schreibt sonst bei jeder Anfrage die
+      // Absenderadresse mit – u. a. bei den oeffentlichen, anonymen
+      // Kummerkasten-Routen, wo das die zugesagte Anonymitaet unterlaufen
+      // wuerde. Das eigentliche Audit-Log (AuditLog-Tabelle) ist davon nicht
+      // betroffen, das liest request.ip direkt in den jeweiligen Routen.
+      serializers: {
+        req(request: FastifyRequest) {
+          return { method: request.method, url: request.url };
+        },
+      },
+    },
     // station 0 = direkter Absender der Verbindung, 1 = Eintrag davor in X-Forwarded-For …
     trustProxy: (_adresse: string, station: number) => station < proxyStationen,
   });
