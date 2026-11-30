@@ -21,6 +21,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, DokumentStatus, AuditAktion, Prisma } from "@prisma/client";
 import { abgelaufeneThemenLoeschen } from "../lib/themenakte.js";
+import { alteAuditLogsLoeschen } from "../lib/auditRetention.js";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { secureDelete } from "../lib/encryption.js";
@@ -281,6 +282,13 @@ export function startDeletionWorker(sofortAusfuehren = false): void {
         return 0;
       });
       if (themen) console.log(`[DeletionWorker] ${themen} abgeschlossene Themenakte(n) nach Ablauf der Löschfrist gelöscht`);
+
+      // Audit-Log-Einträge nach Ablauf der Löschfrist (lib/auditRetention.ts)
+      const auditEintraege = await alteAuditLogsLoeschen().catch((err) => {
+        console.error("[DeletionWorker] Audit-Log:", err);
+        return 0;
+      });
+      if (auditEintraege) console.log(`[DeletionWorker] ${auditEintraege} Audit-Log-Eintrag(e) nach Ablauf der Löschfrist gelöscht`);
     },
     { timezone: "Europe/Berlin" }
   );

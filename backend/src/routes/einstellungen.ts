@@ -14,6 +14,8 @@
  * PUT  /api/einstellungen/eingang-mails – Adresse speichern (VORSITZ)
  * GET  /api/einstellungen/themen-loeschfrist – Jahre nach „abgeschlossen“, bis eine Themenakte gelöscht wird
  * PUT  /api/einstellungen/themen-loeschfrist – festlegen (VORSITZ; 0 = nie automatisch)
+ * GET  /api/einstellungen/audit-loeschfrist – Jahre, bis ein Audit-Log-Eintrag gelöscht wird (VORSITZ)
+ * PUT  /api/einstellungen/audit-loeschfrist – festlegen (VORSITZ; 0 = nie automatisch)
  */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
@@ -30,6 +32,7 @@ import { MAIL_ABSENDER_NAME, MAIL_ABSENDER_ADRESSE } from "../lib/mailer.js";
 import { VIDEO_GAESTE_LINK, VIDEO_STANDARD_LINK, istEinwahlLink, videoLinks, videoRegeln } from "../lib/videoSitzung.js";
 import { signaturenLaden, signaturenPruefen, signaturenSpeichern } from "../lib/signaturen.js";
 import { THEMEN_LOESCHFRIST_JAHRE, THEMEN_LOESCHFRIST_STANDARD } from "../lib/themenakte.js";
+import { AUDIT_LOESCHFRIST_JAHRE, AUDIT_LOESCHFRIST_STANDARD } from "../lib/auditRetention.js";
 import { EINLADUNG_DETAIL, einladungDetailStandard, istEinladungDetail } from "../lib/einladungDetail.js";
 import { ermittleBackupSaetze } from "../lib/backups.js";
 import { zweiFaktorRichtlinie, ZWEI_FAKTOR_MODUS, ZWEI_FAKTOR_PFLICHT } from "../lib/zweiFaktor.js";
@@ -687,6 +690,37 @@ export async function einstellungenRouten(app: FastifyInstance): Promise<void> {
         create: { schluessel: THEMEN_LOESCHFRIST_JAHRE, wert: String(request.body.jahre) },
       });
       return reply.send({ jahre: await themenLoeschfrist() });
+    }
+  );
+
+  // ── Löschfrist des Audit-Logs (lib/auditRetention.ts, Lösch-Worker 02:00) ──
+  // Nur VORSITZ (nicht schon MITGLIED wie bei der Themenakten-Frist): das Audit-Log
+  // selbst ist ebenfalls VORSITZ vorbehalten (siehe routes/audit.ts).
+  const auditLoeschfrist = async () => {
+    const e = await prisma.systemEinstellung.findUnique({ where: { schluessel: AUDIT_LOESCHFRIST_JAHRE } });
+    const n = e ? Number(e.wert) : AUDIT_LOESCHFRIST_STANDARD;
+    return Number.isInteger(n) && n >= 0 ? n : AUDIT_LOESCHFRIST_STANDARD;
+  };
+
+  app.get(
+    "/audit-loeschfrist",
+    { preHandler: [authenticate, erfordert(Role.VORSITZ)] },
+    async (_request: FastifyRequest, reply: FastifyReply) => reply.send({ jahre: await auditLoeschfrist() })
+  );
+
+  app.put<{ Body: { jahre: number } }>(
+    "/audit-loeschfrist",
+    {
+      preValidation: [authenticate, erfordert(Role.VORSITZ)],
+      schema: { body: { type: "object", required: ["jahre"], properties: { jahre: { type: "integer", minimum: 0, maximum: 30 } } } },
+    },
+    async (request, reply) => {
+      await prisma.systemEinstellung.upsert({
+        where:  { schluessel: AUDIT_LOESCHFRIST_JAHRE },
+        update: { wert: String(request.body.jahre) },
+        create: { schluessel: AUDIT_LOESCHFRIST_JAHRE, wert: String(request.body.jahre) },
+      });
+      return reply.send({ jahre: await auditLoeschfrist() });
     }
   );
 

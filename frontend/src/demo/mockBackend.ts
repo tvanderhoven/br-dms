@@ -72,6 +72,8 @@ function base64(obj: object): string {
 
 let videoLinks = { sitzungLink: "https://meet.example/sitzung", gaesteLink: "https://meet.example/gaeste", goErlaubt: true };
 
+let auditLoeschfristJahre = 3;
+
 // Mail-Einstellungen der Demo (veränderbar, solange die Seite offen ist)
 let mailEinstellung = {
   absenderName: "Betriebsrat", absenderAdresse: "betriebsrat@nordwerk.example", standard: "", smtpAktiv: true, einladungDetail: "VOLLSTAENDIG",
@@ -784,6 +786,10 @@ export function handleDemoRequest(method: string, pathname: string, searchParams
     return json(videoLinks);
   }
   if (pathname === "/api/einstellungen/sicherheit") return json({ inaktivitaetMinuten: 0 });
+  if (pathname === "/api/einstellungen/audit-loeschfrist") {
+    if (method === "PUT") auditLoeschfristJahre = Number(body.jahre) || 0;
+    return json({ jahre: auditLoeschfristJahre });
+  }
   if (pathname === "/api/einstellungen/wahlquote") return json({ minderheitengeschlecht: null, mindestsitzeMinderheit: 0 });
   if (pathname === "/api/einstellungen/update") return json({ installiert: null, hinweis: null });
   if (method === "GET" && pathname === "/api/entgelt") return json(P.DEMO_ENTGELT);

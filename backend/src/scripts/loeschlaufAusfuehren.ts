@@ -11,8 +11,12 @@
 
 import { DeletionWorker } from "../workers/deletion.worker.js";
 import { abgelaufeneThemenLoeschen } from "../lib/themenakte.js";
+import { alteAuditLogsLoeschen } from "../lib/auditRetention.js";
 
 await new DeletionWorker().run();
 
 const themen = await abgelaufeneThemenLoeschen();
 if (themen) console.log(`[loeschlaufAusfuehren] ${themen} abgeschlossene Themenakte(n) nach Ablauf der Löschfrist gelöscht`);
+
+const auditEintraege = await alteAuditLogsLoeschen();
+if (auditEintraege) console.log(`[loeschlaufAusfuehren] ${auditEintraege} Audit-Log-Eintrag(e) nach Ablauf der Löschfrist gelöscht`);

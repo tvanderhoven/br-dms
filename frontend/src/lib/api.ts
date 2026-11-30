@@ -688,6 +688,9 @@ export const api = {
     module: () => request<Record<ModuleKey, boolean>>("/api/einstellungen/module"),
     moduleSpeichern: (data: Partial<Record<ModuleKey, boolean>>) =>
       request<{ ok: boolean }>("/api/einstellungen/module", { method: "PUT", body: JSON.stringify(data) }),
+    auditLoeschfrist: () => request<{ jahre: number }>("/api/einstellungen/audit-loeschfrist"),
+    auditLoeschfristSpeichern: (jahre: number) =>
+      request<{ jahre: number }>("/api/einstellungen/audit-loeschfrist", { method: "PUT", body: JSON.stringify({ jahre }) }),
     sicherheit: () => request<{ inaktivitaetMinuten: number }>("/api/einstellungen/sicherheit"),
     update: () => request<{
       installiert: string | null;
