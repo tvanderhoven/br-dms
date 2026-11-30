@@ -1,6 +1,6 @@
 # BR-DMS – Roadmap
 
-Stand: 27. Oktober 2026. Hier steht, was als Nächstes kommt und was dabei schon entschieden ist –
+Stand: 28. November 2026. Hier steht, was als Nächstes kommt und was dabei schon entschieden ist –
 damit an jedem Rechner nach `git pull` klar ist, wo es weitergeht.
 
 ## Erledigt
@@ -37,6 +37,17 @@ damit an jedem Rechner nach `git pull` klar ist, wo es weitergeht.
 | Beschlussfähigkeit (§ 33 Abs. 2) (1.7.2) | Beim Finalisieren eines Beschlusses wird geprüft, ob mindestens die Hälfte der ordentlichen Mitglieder (Vorsitz/Stellv./Mitglied) teilgenommen hat; kein Blocker, nur Warnung vor dem Finalisieren (mit Bestätigen/Abbrechen) und dauerhafte Kennzeichnung am Beschluss, im Beschlussregister und im Protokoll-PDF, falls unterschritten; Soll-Stärke/Ergebnis werden zum Zeitpunkt der Abstimmung eingefroren | Okt. 2026 |
 | Protokoll-Archiv zur Amtsübergabe (1.7.3) | Einstellungen → Amtsübergabe: alle finalen Sitzungsprotokolle als ZIP, wählbar je Amtszeit (aus den BR-Wahlen abgeleitet, `Wahl.konstituierendeSitzungId` markiert den Beginn einer neuen Amtszeit – kein eigenes Datenmodell nötig); unabhängig von Löschfristen, da die echten Sitzungsprotokolle ohnehin nie automatisch gelöscht werden (nur die Watch-Folder-Kategorie „Sitzungsprotokoll" hat eine 4-Jahres-Frist, betrifft separat eingereichte Dateien) | Okt. 2026 |
 | Einberufung auf Antrag (§ 29 Abs. 3) (1.7.4) | Neue Karte auf der Sitzungen-Seite: Arbeitgeber-Antrag (durch ein Mitglied stellvertretend erfasst, da der AG keinen Login hat) oder Mitglieder-Antrag (sammelt Unterschriften bis ein Viertel der Soll-Stärke erreicht ist, danach automatisch Wochenfrist bis zur Sitzung, wie bei den Anhörungsfristen über §§ 187/188/193 BGB); dazu eine rein clientseitige Prüfung der Pflicht aus Satz 1 (mindestens einmal im Monat tagen) mit Warnbanner, kein Blocker | Okt. 2026 |
+| Aktivitäts-Feed + mehrere Mail-Signaturen (1.9.0) | Dashboard-Kachel „Aktivitäts-Feed“ zeigt bearbeitete/erledigte Aufgaben mit Zeitraum-Filter; benannte Mail-Signaturen mit Standard je Mailart (Einladung/Gäste/Empfangsbestätigung), im Versanddialog wählbar; Gäste-Einladung als Dialog statt Browser-Prompt | Okt. 2026 |
+| Geschäftsordnung: mehrere Dokumente als Paket | Eine GO-Fassung kann jetzt mehrere Dokumente verknüpfen (vorher 1-zu-1) | Okt. 2026 |
+| Dokumentenliste mit Pagination | 20 Dokumente laden, „Weitere laden“-Button, Zähler „x / gesamt“ – Performance bei großen Listen | Okt. 2026 |
+| Backend auf TypeScript 7 | wie das Frontend bereits zuvor | Okt. 2026 |
+| Update-Absicherung (1.9.2) | kein `--accept-data-loss` mehr beim Start; Geschäftsordnungs-Dokumente werden migriert | Nov. 2026 |
+| Kummerkasten: anonymer Rückkanal (1.10.0) | Einreicher bekommt einmalig einen 6-stelligen Ticket-Code und kann ohne Login Status/Antwort abrufen – inzwischen als Chat mit Rückfragen statt einzelnem Antwortfeld; gespeichert wird nur ein HMAC des Codes, Einreicher bleibt für den BR intern erkennbar, bekommt aber nie eine Benachrichtigung (Anonymität); Rate-Limits und Zeichenbegrenzung gegen Missbrauch | Nov. 2026 |
+| Performance: Indizes | Fremdschlüssel-Indizes für `aufgaben` (hatte keine); GIN-Trigram-Indizes (`pg_trgm`) für die Dokumentensuche statt sequentiellem Scan bei `ILIKE` | Nov. 2026 |
+| Posteingang nach Zeitraum gruppiert (1.10.1) | Nachrichtenliste im Posteingang gruppiert statt einer langen Liste | Nov. 2026 |
+| Prisma 7 Umstieg (1.10.2) | Treiber-Adapter (`@prisma/adapter-pg`) statt Datenbank-URL im Schema (Prisma 7 erlaubt Letzteres nicht mehr), eigene `prisma.config.ts` für die CLI | Nov. 2026 |
+| ReDoS-Fund behoben (1.10.3) | `npm audit`-Fund in `effect` (transitive Prisma-CLI-Abhängigkeit) | Nov. 2026 |
+| Datenbank-Übersicht als PDF | Neues Skript `generate_db_uebersicht.py` (wie `generate_manual.py`/`generate_backup_anleitung.py`) listet aus `schema.prisma` je Tabelle die echten Spalten (Name, PostgreSQL-Typ, PK/unique/default) und alle Enum-Werte im Anhang | Nov. 2026 |
 
 ## Als Nächstes
 

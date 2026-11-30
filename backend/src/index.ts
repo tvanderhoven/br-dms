@@ -9,6 +9,7 @@ import { startBenachrichtigungWorker } from "./workers/benachrichtigung.worker.j
 import { starteWatchFolder } from "./services/watchfolder.service.js";
 import { erstAdminAnlegen } from "./lib/erst-admin.js";
 import { backlogUebernehmen } from "./lib/themenakte.js";
+import { aufbewahrungBegruendungSetzen } from "./lib/aufbewahrungBegruendung.js";
 import { konfigPruefen } from "./lib/konfigPruefen.js";
 import { baueApp } from "./app.js";
 
@@ -28,6 +29,9 @@ await erstAdminAnlegen();
 
 // ── Karten des alten Themen-Backlogs einmalig als Themenakten übernehmen ──
 await backlogUebernehmen().catch(err => console.error("[Themenakte] Übernahme des Backlogs fehlgeschlagen:", err));
+
+// ── Begründung für die 5-Jahres-Frist bei Schriftverkehr/Sonstiges hinterlegen ──
+await aufbewahrungBegruendungSetzen().catch(err => console.error("[Aufbewahrung] Begründung setzen fehlgeschlagen:", err));
 
 // ── Worker & Services ─────────────────────────────────────────────
 startDeletionWorker(process.env.NODE_ENV !== "production");
