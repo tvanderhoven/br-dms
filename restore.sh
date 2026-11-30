@@ -16,6 +16,10 @@
 # von einer NEUEREN Version als dieses System, bricht restore.sh ab (erst das System aktualisieren;
 # erzwingen mit --trotzdem). Ältere Backups werden eingespielt; das Backend ergänzt beim Start die
 # seither hinzugekommenen Tabellen und Felder.
+#
+# Nach dem Neustart stößt restore.sh automatisch einen Löschlauf an (statt bis zum nächsten
+# 02:00-Uhr-Cron zu warten): das eingespielte Backup kann Dokumente mit längst überschrittenem
+# delete_at zurückbringen, die auf dem Quellsystem schon gelöscht waren.
 
 set -euo pipefail
 
@@ -112,13 +116,11 @@ INFO_FILE="$(info_datei "$DB_FILE")"
 B_VERSION="$(info_wert "$INFO_FILE" version)"
 B_COMMIT="$(info_wert "$INFO_FILE" commit)"
 B_SCHEMA="$(info_wert "$INFO_FILE" schema)"
-BACKUP_AELTER=""
 echo ""
 echo "Version des Backups: ${B_VERSION:-unbekannt}${B_COMMIT:+ · $B_COMMIT}"
 echo "Version des Systems: ${STAND_VERSION:-unbekannt}${STAND_COMMIT:+ · $STAND_COMMIT}"
 if [ -z "$B_VERSION" ] || [ -z "$STAND_VERSION" ]; then
   echo "  ⚠ Version nicht vergleichbar (Backup von vor BR-DMS 1.3.1 oder Infodatei fehlt) – wird trotzdem versucht."
-  BACKUP_AELTER="vielleicht"
 elif [ -n "$B_SCHEMA" ] && [ "$B_SCHEMA" = "$STAND_SCHEMA" ]; then
   echo "  ✓ Gleiche Datenbankstruktur"
 elif [ "$B_VERSION" != "$STAND_VERSION" ] && [ "$(printf '%s\n%s\n' "$B_VERSION" "$STAND_VERSION" | sort -V | tail -1)" = "$B_VERSION" ]; then
@@ -134,7 +136,6 @@ elif [ "$B_VERSION" != "$STAND_VERSION" ] && [ "$(printf '%s\n%s\n' "$B_VERSION"
 else
   echo "  ⚠ Das Backup stammt von einem älteren Stand. Die Datenbank wird komplett ersetzt; das Backend"
   echo "    ergänzt beim Start die seither hinzugekommenen Tabellen und Felder (Daten daraus sind dann leer)."
-  BACKUP_AELTER="ja"
 fi
 
 # --- Passenden Storage-Backup suchen ---
@@ -237,23 +238,38 @@ echo "[$(date)] Backend neu starten..."
 START_ZEIT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker start brdms_backend
 
-# Beim Start gleicht das Backend die Datenbankstruktur an – bei älteren Backups abwarten, ob das klappt
-if [ -n "$BACKUP_AELTER" ]; then
-  echo "[$(date)] Warte auf den Abgleich der Datenbankstruktur..."
-  ERGEBNIS=""
-  NEUSTARTS="$(docker inspect -f '{{.RestartCount}}' brdms_backend 2>/dev/null || echo 0)"
-  for _ in $(seq 1 90); do
-    if docker logs --since "$START_ZEIT" brdms_backend 2>&1 | grep -q "Starte Server"; then ERGEBNIS="ok"; break; fi
-    # Bricht der Abgleich ab, beendet sich der Container (und wird ggf. neu gestartet)
-    ZUSTAND="$(docker inspect -f '{{.RestartCount}} {{.State.Running}}' brdms_backend 2>/dev/null || echo "? false")"
-    if [ "$ZUSTAND" != "$NEUSTARTS true" ]; then ERGEBNIS="fehler"; break; fi
-    sleep 2
-  done
-  if [ "$ERGEBNIS" = "ok" ]; then
-    echo "  ✓ Datenbankstruktur auf Stand ${STAND_VERSION:-des Systems} gebracht"
+# Das Entrypoint-Skript (docker-entrypoint.sh) gleicht bei JEDEM Start die
+# Datenbankstruktur ab ("prisma db push"), bevor der Server startet - nicht nur
+# bei älteren Backups. Darauf warten, bevor der Löschlauf unten gegen die DB
+# läuft; sonst könnte er mitten im Schema-Abgleich zugreifen.
+echo "[$(date)] Warte auf den Abgleich der Datenbankstruktur..."
+ERGEBNIS=""
+NEUSTARTS="$(docker inspect -f '{{.RestartCount}}' brdms_backend 2>/dev/null || echo 0)"
+for _ in $(seq 1 90); do
+  if docker logs --since "$START_ZEIT" brdms_backend 2>&1 | grep -q "Starte Server"; then ERGEBNIS="ok"; break; fi
+  # Bricht der Abgleich ab, beendet sich der Container (und wird ggf. neu gestartet)
+  ZUSTAND="$(docker inspect -f '{{.RestartCount}} {{.State.Running}}' brdms_backend 2>/dev/null || echo "? false")"
+  if [ "$ZUSTAND" != "$NEUSTARTS true" ]; then ERGEBNIS="fehler"; break; fi
+  sleep 2
+done
+if [ "$ERGEBNIS" = "ok" ]; then
+  echo "  ✓ Datenbankstruktur auf Stand ${STAND_VERSION:-des Systems} gebracht"
+else
+  echo "  ⚠ Das Backend meldet beim Start einen Fehler oder brauchte zu lange. Log prüfen:"
+  echo "    docker logs brdms_backend --tail 60"
+fi
+
+# --- Löschlauf sofort anstoßen ---
+# Das eingespielte Backup kann Dokumente zurückbringen, deren delete_at schon
+# überschritten ist (auf dem Quellsystem bereits gelöscht oder zwischenzeitlich
+# fällig geworden) - ohne diesen Lauf blieben sie bis zu 24h überfällig liegen,
+# bis der normale 02:00-Uhr-Cron wieder dran ist (siehe workers/deletion.worker.ts).
+if [ "$ERGEBNIS" != "fehler" ]; then
+  echo "[$(date)] Löschlauf für überfällige Dokumente anstoßen..."
+  if docker exec brdms_backend node dist/scripts/loeschlaufAusfuehren.js; then
+    echo "  ✓ Löschlauf abgeschlossen"
   else
-    echo "  ⚠ Das Backend meldet beim Start einen Fehler oder brauchte zu lange. Log prüfen:"
-    echo "    docker logs brdms_backend --tail 60"
+    echo "  ⚠ Löschlauf fehlgeschlagen – bitte manuell prüfen: docker logs brdms_backend --tail 60"
   fi
 fi
 
