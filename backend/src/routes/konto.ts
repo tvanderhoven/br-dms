@@ -10,6 +10,10 @@
  * POST   /api/konto/zwei-faktor/bestaetigen – ersten Code prüfen, liefert Wiederherstellungscodes
  * POST   /api/konto/zwei-faktor/neue-codes  – neue Wiederherstellungscodes (Code aus der App)
  * DELETE /api/konto/zwei-faktor             – abschalten (Passwort; nicht bei Pflicht)
+ * GET    /api/konto/sicherheitsschluessel              – registrierte Hardware-Dongles
+ * POST   /api/konto/sicherheitsschluessel/start        – Registrierung beginnen (Passwort), liefert Challenge
+ * POST   /api/konto/sicherheitsschluessel/abschliessen – Antwort des Dongles prüfen, Namen vergeben
+ * DELETE /api/konto/sicherheitsschluessel/:id          – einen Schlüssel entfernen
  * GET    /api/konto/benachrichtigungen      – Stufe je Ereignis (aus / nur im System / mit E-Mail)
  * PUT    /api/konto/benachrichtigungen      – Stufen speichern
  * POST   /api/konto/aktiv                   – "zuletzt aktiv" für den Mail-Rückfall (nur intern)
@@ -20,6 +24,7 @@
 
 import { FastifyInstance, FastifyRequest } from "fastify";
 import { AuditAktion } from "@prisma/client";
+import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import prisma from "../lib/prisma.js";
 import { authenticate } from "../middleware/auth.js";
 import { verifyPassword } from "../lib/password.js";
@@ -29,8 +34,13 @@ import { anmeldeTokenErneuern } from "../lib/anmeldeToken.js";
 import { aktivMelden, artenFuerRolle, BENACHRICHTIGUNG_LABEL, stufeLesen } from "../lib/benachrichtigung.js";
 import {
   anmeldeCodePruefen, einrichtungAbschliessen, einrichtungStarten, istPflicht,
-  neueWiederherstellungscodes, ZWEI_FAKTOR_LEEREN, zweiFaktorRichtlinie,
+  neueWiederherstellungscodes, wiederherstellungSicherstellen, ZWEI_FAKTOR_LEEREN, zweiFaktorRichtlinie,
 } from "../lib/zweiFaktor.js";
+import {
+  anzahl as sicherheitsschluesselAnzahl, liste as sicherheitsschluesselListe,
+  loeschen as sicherheitsschluesselLoeschen, registrierungAbschliessen, registrierungStart,
+  vorhanden as sicherheitsschluesselVorhanden,
+} from "../lib/sicherheitsschluessel.js";
 
 const audit = (request: FastifyRequest, aktion: AuditAktion, details: Record<string, unknown> = {}) =>
   prisma.auditLog.create({
@@ -73,10 +83,12 @@ export async function kontoRouten(app: FastifyInstance): Promise<void> {
     return reply.send({
       ...profil,
       zweiFaktor: {
-        modus:     richtlinie.modus,
-        aktiv:     zweiFaktorAktiv && richtlinie.modus !== "aus",
-        pflicht:   richtlinie.pflichtRollen.includes(b.rolle),
-        restCodes: zweiFaktorWiederherstellung.length,
+        modus:         richtlinie.modus,
+        aktiv:         zweiFaktorAktiv && richtlinie.modus !== "aus",
+        pflicht:       richtlinie.pflichtRollen.includes(b.rolle),
+        restCodes:     zweiFaktorWiederherstellung.length,
+        // Gleichrangige Alternative zur Authenticator-App – zählt für sich schon als "Pflicht erfüllt"
+        sicherheitsschluesselVorhanden: await sicherheitsschluesselVorhanden(b.id),
       },
     });
   });
@@ -266,18 +278,92 @@ export async function kontoRouten(app: FastifyInstance): Promise<void> {
     }
   );
 
+  // Schaltet nur die Authenticator-App ab. Ein noch vorhandener Sicherheitsschlüssel
+  // bleibt stehen und schützt das Konto weiter – erst ohne jeden Faktor verfallen auch
+  // die Wiederherstellungscodes (sie sichern ja beide Methoden gleichermaßen ab).
   app.delete<{ Body: { passwort: string } }>(
     "/zwei-faktor",
     { ...login, config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: nurPasswort },
     async (request, reply) => {
-      if (await istPflicht(request.benutzer.rolle)) {
-        return reply.status(403).send({ fehler: "Für deine Rolle ist die Zwei-Faktor-Anmeldung Pflicht" });
+      const hatSchluessel = await sicherheitsschluesselVorhanden(request.benutzer.sub);
+      if (!hatSchluessel && await istPflicht(request.benutzer.rolle)) {
+        return reply.status(403).send({ fehler: "Für deine Rolle ist ein zweiter Faktor Pflicht – dein letzter wäre dann weg" });
       }
       if (!(await passwortStimmt(request, request.body.passwort))) {
         return reply.status(400).send({ fehler: "Passwort ist falsch" });
       }
-      await prisma.benutzer.update({ where: { id: request.benutzer.sub }, data: ZWEI_FAKTOR_LEEREN });
+      await prisma.benutzer.update({
+        where: { id: request.benutzer.sub },
+        data:  { ...ZWEI_FAKTOR_LEEREN, ...(hatSchluessel ? {} : { zweiFaktorWiederherstellung: [] }) },
+      });
       await audit(request, AuditAktion.ZWEI_FAKTOR_DEAKTIVIERT);
+      return reply.send({ ok: true });
+    }
+  );
+
+  // ── Sicherheitsschlüssel (WebAuthn/FIDO2) ──────────────────────
+  app.get("/sicherheitsschluessel", login, async (request, reply) => {
+    return reply.send(await sicherheitsschluesselListe(request.benutzer.sub));
+  });
+
+  app.post<{ Body: { passwort: string } }>(
+    "/sicherheitsschluessel/start",
+    { ...login, config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: nurPasswort },
+    async (request, reply) => {
+      const b = await prisma.benutzer.findUnique({ where: { id: request.benutzer.sub }, select: { email: true, name: true } });
+      if (!b) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
+      if (!(await passwortStimmt(request, request.body.passwort))) {
+        return reply.status(400).send({ fehler: "Passwort ist falsch" });
+      }
+      return reply.send(await registrierungStart(request.benutzer.sub, b.email, b.name));
+    }
+  );
+
+  app.post<{ Body: { antwort: RegistrationResponseJSON; name: string } }>(
+    "/sicherheitsschluessel/abschliessen",
+    {
+      ...login,
+      config: { rateLimit: { max: 10, timeWindow: "10 minutes" } },
+      schema: {
+        body: {
+          type: "object", required: ["antwort", "name"],
+          properties: { antwort: { type: "object" }, name: { type: "string", minLength: 1, maxLength: 60 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const schluessel = await registrierungAbschliessen(request.benutzer.sub, request.body.antwort, request.body.name);
+      if (!schluessel) return reply.status(400).send({ fehler: "Registrierung fehlgeschlagen oder abgelaufen – bitte erneut versuchen" });
+      await audit(request, AuditAktion.SICHERHEITSSCHLUESSEL_HINZUGEFUEGT, { name: schluessel.name });
+
+      // Erster Faktor überhaupt (keine Authenticator-App, noch keine Codes): wie bei deren
+      // Einrichtung alte Sitzungen ohne zweiten Faktor beenden und frische Codes mitgeben.
+      const wiederherstellungscodes = await wiederherstellungSicherstellen(request.benutzer.sub);
+      if (!wiederherstellungscodes) return reply.send({ ...schluessel, wiederherstellungscodes: null });
+      const aktualisiert = await prisma.benutzer.update({
+        where: { id: request.benutzer.sub }, data: { tokenVersion: { increment: 1 } },
+        select: { id: true, email: true, rolle: true, tokenVersion: true },
+      });
+      return reply.send({ ...schluessel, wiederherstellungscodes, token: await anmeldeTokenErneuern(request, reply, aktualisiert) });
+    }
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    "/sicherheitsschluessel/:id",
+    login,
+    async (request, reply) => {
+      const b = await prisma.benutzer.findUnique({ where: { id: request.benutzer.sub }, select: { zweiFaktorAktiv: true, rolle: true } });
+      if (!b) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
+      const letzterFaktor = !b.zweiFaktorAktiv && (await sicherheitsschluesselAnzahl(request.benutzer.sub)) <= 1;
+      if (letzterFaktor && await istPflicht(b.rolle)) {
+        return reply.status(403).send({ fehler: "Für deine Rolle ist ein zweiter Faktor Pflicht – das ist dein letzter" });
+      }
+      const entfernt = await sicherheitsschluesselLoeschen(request.benutzer.sub, request.params.id);
+      if (!entfernt) return reply.status(404).send({ fehler: "Schlüssel nicht gefunden" });
+      if (letzterFaktor) {
+        await prisma.benutzer.update({ where: { id: request.benutzer.sub }, data: { zweiFaktorWiederherstellung: [] } });
+      }
+      await audit(request, AuditAktion.SICHERHEITSSCHLUESSEL_ENTFERNT);
       return reply.send({ ok: true });
     }
   );

@@ -2,6 +2,11 @@
  * API-Client – zentraler Fetch-Wrapper mit JWT
  */
 
+import type {
+  AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
+
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
 
 function token(): string | null {
@@ -150,6 +155,16 @@ export const api = {
       anmeldeSchritt<ZweiFaktorEinrichtung>("/api/auth/login/einrichten/start", { zwischenToken }),
     einrichtenBestaetigen: (zwischenToken: string, code: string) =>
       anmeldeSchritt<{ token: string; wiederherstellungscodes: string[] }>("/api/auth/login/einrichten/bestaetigen", { zwischenToken, code }),
+    // Pflicht-Einrichtung, Alternative zur App: Sicherheitsschlüssel registrieren
+    einrichtenSicherheitsschluesselStart: (zwischenToken: string) =>
+      anmeldeSchritt<PublicKeyCredentialCreationOptionsJSON>("/api/auth/login/einrichten/sicherheitsschluessel/start", { zwischenToken }),
+    einrichtenSicherheitsschluesselAbschliessen: (zwischenToken: string, antwort: RegistrationResponseJSON, name: string) =>
+      anmeldeSchritt<{ token: string; wiederherstellungscodes: string[] }>("/api/auth/login/einrichten/sicherheitsschluessel/abschliessen", { zwischenToken, antwort, name }),
+    // Alternative zum Code aus der App: Sicherheitsschlüssel (WebAuthn)
+    sicherheitsschluesselStart: (zwischenToken: string) =>
+      anmeldeSchritt<PublicKeyCredentialRequestOptionsJSON>("/api/auth/login/sicherheitsschluessel/start", { zwischenToken }),
+    sicherheitsschluesselAbschliessen: (zwischenToken: string, antwort: AuthenticationResponseJSON) =>
+      anmeldeSchritt<{ token: string }>("/api/auth/login/sicherheitsschluessel/abschliessen", { zwischenToken, antwort }),
     me: () => request<Benutzer>("/api/auth/me"),
     /** Macht serverseitig alle Tokens dieses Benutzers ungültig (auch auf anderen Rechnern) */
     logout: () => request<{ nachricht: string }>("/api/auth/logout", { method: "POST" }),
@@ -187,6 +202,22 @@ export const api = {
       request<{ wiederherstellungscodes: string[] }>("/api/konto/zwei-faktor/neue-codes", { method: "POST", body: JSON.stringify({ code }) }),
     zweiFaktorAbschalten: (passwort: string) =>
       request<{ ok: boolean }>("/api/konto/zwei-faktor", { method: "DELETE", body: JSON.stringify({ passwort }) }),
+    sicherheitsschluessel: {
+      liste: () => request<Sicherheitsschluessel[]>("/api/konto/sicherheitsschluessel"),
+      registrierenStart: (passwort: string) =>
+        request<PublicKeyCredentialCreationOptionsJSON>("/api/konto/sicherheitsschluessel/start", { method: "POST", body: JSON.stringify({ passwort }) }),
+      // Erster Faktor überhaupt (noch keine Wiederherstellungscodes): liefert welche
+      // plus einen neuen Token mit, weil andere Sitzungen ohne zweiten Faktor enden
+      registrierenAbschliessen: async (antwort: RegistrationResponseJSON, name: string) => {
+        const res = await request<Sicherheitsschluessel & { wiederherstellungscodes: string[] | null; token?: string }>(
+          "/api/konto/sicherheitsschluessel/abschliessen", { method: "POST", body: JSON.stringify({ antwort, name }) },
+        );
+        if (res.token) localStorage.setItem("brdms_token", res.token);
+        return res;
+      },
+      loeschen: (id: string) =>
+        request<{ ok: boolean }>(`/api/konto/sicherheitsschluessel/${id}`, { method: "DELETE" }),
+    },
     benachrichtigungen: () => request<BenachrichtigungEinstellungen>("/api/konto/benachrichtigungen"),
     benachrichtigungenSpeichern: (stufen: Partial<Record<BenachrichtigungArt, BenachrichtigungStufe>>) =>
       request<{ ok: boolean }>("/api/konto/benachrichtigungen", { method: "PUT", body: JSON.stringify({ stufen }) }),
@@ -699,6 +730,9 @@ export const api = {
     zweiFaktor: () => request<ZweiFaktorRichtlinie>("/api/einstellungen/zwei-faktor"),
     zweiFaktorSpeichern: (r: ZweiFaktorRichtlinie) =>
       request<ZweiFaktorRichtlinie>("/api/einstellungen/zwei-faktor", { method: "PUT", body: JSON.stringify(r) }),
+    gehaltstabelleZweiterFaktor: () => request<{ aktiv: boolean }>("/api/einstellungen/gehaltstabelle-zweiter-faktor"),
+    gehaltstabelleZweiterFaktorSpeichern: (aktiv: boolean) =>
+      request<{ aktiv: boolean }>("/api/einstellungen/gehaltstabelle-zweiter-faktor", { method: "PUT", body: JSON.stringify({ aktiv }) }),
     sicherheitSpeichern: (inaktivitaetMinuten: number) =>
       request<{ ok: boolean; inaktivitaetMinuten: number }>("/api/einstellungen/sicherheit", { method: "PUT", body: JSON.stringify({ inaktivitaetMinuten }) }),
     backups: () => request<{
@@ -1016,16 +1050,17 @@ export const ROLLE_LABEL: Record<Rolle, string> = {
 
 export type LoginAntwort =
   | { token: string; benutzer: Benutzer; zweiterFaktor?: undefined; einrichtungNoetig?: undefined }
-  | { zweiterFaktor: true; zwischenToken: string; token?: undefined }
+  | { zweiterFaktor: true; zwischenToken: string; token?: undefined; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean }
   | { einrichtungNoetig: true; zwischenToken: string; token?: undefined; zweiterFaktor?: undefined };
 
 export interface ZweiFaktorEinrichtung { geheimnis: string; qrCode: string }
 export interface ZweiFaktorRichtlinie { modus: "aus" | "freiwillig"; pflichtRollen: Rolle[] }
+export interface Sicherheitsschluessel { id: string; name: string; erstelltAm: string; zuletztGenutztAm: string | null }
 
 export interface MeinKonto {
   id: string; name: string; email: string; einladungEmail: string | null; rolle: Rolle;
   letzterLogin: string | null; erstelltAm: string;
-  zweiFaktor: { modus: "aus" | "freiwillig"; aktiv: boolean; pflicht: boolean; restCodes: number };
+  zweiFaktor: { modus: "aus" | "freiwillig"; aktiv: boolean; pflicht: boolean; restCodes: number; sicherheitsschluesselVorhanden: boolean };
 }
 
 export interface Anmeldung { zeitpunkt: string; ip: string | null; userAgent: string | null; erfolg: boolean }
@@ -1033,6 +1068,7 @@ export interface Anmeldung { zeitpunkt: string; ip: string | null; userAgent: st
 export interface Benutzer {
   id: string; name: string; email: string; rolle: Rolle;
   zweiFaktorAktiv?: boolean;      // nur für Vorsitz/Stellvertretung/Admin geliefert
+  sicherheitsschluesselAnzahl?: number; // dito – Anzahl registrierter Hardware-Dongles
   aktiv: boolean; letzterLogin?: string; istVertretungFuer?: string;
   geschlecht?: Geschlecht | null; wahlReihenfolge?: number | null;
   ohneInhaltszugriff?: boolean;   // nur aus /api/auth/me: Admin ohne Zugriff auf Inhalte

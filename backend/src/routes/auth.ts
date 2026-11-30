@@ -1,9 +1,13 @@
 /**
  * Auth-Routen
  * POST /api/auth/login
- * POST /api/auth/login/zweiter-faktor        – Code aus der Authenticator-App
+ * POST /api/auth/login/zweiter-faktor                   – Code aus der Authenticator-App
+ * POST /api/auth/login/sicherheitsschluessel/start       – Alternative: Hardware-Dongle
+ * POST /api/auth/login/sicherheitsschluessel/abschliessen
  * POST /api/auth/login/einrichten/start      – 2FA-Pflicht: QR-Code holen
  * POST /api/auth/login/einrichten/bestaetigen
+ * POST /api/auth/login/einrichten/sicherheitsschluessel/start       – 2FA-Pflicht, Alternative
+ * POST /api/auth/login/einrichten/sicherheitsschluessel/abschliessen
  * POST /api/auth/logout
  * GET  /api/auth/me
  */
@@ -11,13 +15,19 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { AuditAktion, Prisma, Role } from "@prisma/client";
 import { randomBytes } from "node:crypto";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import prisma from "../lib/prisma.js";
 import { istTechnikAdmin } from "../lib/adminZugriff.js";
 import { verifyPassword, hashPassword } from "../lib/password.js";
 import { authenticate } from "../middleware/auth.js";
 import { sendePasswortReset } from "../lib/mailer.js";
 import { anmeldeToken, anmeldeTokenErneuern, STANDARD_LAUFZEIT, zwischenToken, type Zweck } from "../lib/anmeldeToken.js";
-import { anmeldeCodePruefen, einrichtungAbschliessen, einrichtungStarten, istPflicht, zweiFaktorRichtlinie } from "../lib/zweiFaktor.js";
+import { anmeldeCodePruefen, einrichtungAbschliessen, einrichtungStarten, istPflicht, wiederherstellungSicherstellen, zweiFaktorRichtlinie } from "../lib/zweiFaktor.js";
+import {
+  loginAbschliessen as sicherheitsschluesselLoginAbschliessen, loginStart as sicherheitsschluesselLoginStart,
+  registrierungAbschliessen as sicherheitsschluesselRegistrierungAbschliessen, registrierungStart as sicherheitsschluesselRegistrierungStart,
+  vorhanden as sicherheitsschluesselVorhanden,
+} from "../lib/sicherheitsschluessel.js";
 
 interface LoginBody {
   email:    string; // vollständige E-Mail ODER Teil vor dem "@" (Benutzername)
@@ -77,12 +87,19 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
         return reply.status(401).send({ fehler: "E-Mail oder Passwort falsch" });
       }
 
-      // Zweiter Faktor: eingerichtet → Code abfragen; Pflicht, aber nicht eingerichtet → erst einrichten.
-      // Steht die 2FA in den Einstellungen auf "aus", wird nie gefragt.
+      // Zweiter Faktor: Authenticator-App und Sicherheitsschlüssel sind gleichrangige Alternativen
+      // (auch beide zusammen) – einer von beiden eingerichtet → danach fragen; Pflicht, aber
+      // keiner eingerichtet → erst einrichten. Steht die 2FA in den Einstellungen auf "aus", nie.
       const bleiben = eingeloggtBleiben !== false;
       if ((await zweiFaktorRichtlinie()).modus !== "aus") {
-        if (benutzer.zweiFaktorAktiv) {
-          return reply.send({ zweiterFaktor: true, zwischenToken: await zwischenToken(reply, benutzer, "zweiter-faktor", bleiben) });
+        const hatSchluessel = await sicherheitsschluesselVorhanden(benutzer.id);
+        if (benutzer.zweiFaktorAktiv || hatSchluessel) {
+          return reply.send({
+            zweiterFaktor: true,
+            zwischenToken: await zwischenToken(reply, benutzer, "zweiter-faktor", bleiben),
+            sicherheitsschluesselVerfuegbar: hatSchluessel,
+            authenticatorAppAktiv: benutzer.zweiFaktorAktiv,
+          });
         }
         if (await istPflicht(benutzer.rolle)) {
           return reply.send({ einrichtungNoetig: true, zwischenToken: await zwischenToken(reply, benutzer, "einrichten", bleiben) });
@@ -145,6 +162,51 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
     }
   );
 
+  // ── POST /login/sicherheitsschluessel/start ────────────────────
+  // Alternative zum Code aus der App: Challenge für den registrierten Hardware-Dongle
+  app.post<{ Body: { zwischenToken: string } }>(
+    "/login/sicherheitsschluessel/start",
+    { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: ZWISCHEN_SCHEMA(false) },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "zweiter-faktor");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+      const optionen = await sicherheitsschluesselLoginStart(z.benutzer.id);
+      if (!optionen) return reply.status(409).send({ fehler: "Kein Sicherheitsschlüssel eingerichtet" });
+      return reply.send(optionen);
+    }
+  );
+
+  app.post<{ Body: { zwischenToken: string; antwort: AuthenticationResponseJSON } }>(
+    "/login/sicherheitsschluessel/abschliessen",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "10 minutes" } },
+      schema: {
+        body: {
+          type: "object",
+          required: ["zwischenToken", "antwort"],
+          properties: { zwischenToken: { type: "string", minLength: 1 }, antwort: { type: "object" } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "zweiter-faktor");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+
+      const ok = await sicherheitsschluesselLoginAbschliessen(z.benutzer.id, request.body.antwort);
+      if (!ok) {
+        await prisma.auditLog.create({
+          data: {
+            benutzerId: z.benutzer.id, aktion: AuditAktion.LOGIN, ip: request.ip,
+            userAgent: request.headers["user-agent"] ?? null,
+            details: { erfolg: false, grund: "Sicherheitsschlüssel ungültig" },
+          },
+        });
+        return reply.status(400).send({ fehler: "Sicherheitsschlüssel nicht erkannt" });
+      }
+      return reply.send(await anmeldungAbschliessen(request, reply, z.benutzer, z.bleiben, { sicherheitsschluessel: true }));
+    }
+  );
+
   // ── POST /login/einrichten/start – Pflicht-Einrichtung beim Login ─
   app.post<{ Body: { zwischenToken: string } }>(
     "/login/einrichten/start",
@@ -172,6 +234,59 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
       return reply.send({
         ...(await anmeldungAbschliessen(request, reply, { ...z.benutzer, tokenVersion: fertig.benutzer.tokenVersion }, z.bleiben)),
         wiederherstellungscodes: fertig.wiederherstellungscodes,
+      });
+    }
+  );
+
+  // ── POST /login/einrichten/sicherheitsschluessel/… ─────────────
+  // Pflicht-Einrichtung, Alternative zur Authenticator-App: wer kein privates Handy
+  // dafür nutzen will, registriert hier stattdessen einen Hardware-Dongle.
+  app.post<{ Body: { zwischenToken: string } }>(
+    "/login/einrichten/sicherheitsschluessel/start",
+    { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: ZWISCHEN_SCHEMA(false) },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "einrichten");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+      return reply.send(await sicherheitsschluesselRegistrierungStart(z.benutzer.id, z.benutzer.email, z.benutzer.name));
+    }
+  );
+
+  app.post<{ Body: { zwischenToken: string; antwort: RegistrationResponseJSON; name: string } }>(
+    "/login/einrichten/sicherheitsschluessel/abschliessen",
+    {
+      config: { rateLimit: { max: 10, timeWindow: "10 minutes" } },
+      schema: {
+        body: {
+          type: "object",
+          required: ["zwischenToken", "antwort", "name"],
+          properties: {
+            zwischenToken: { type: "string", minLength: 1 },
+            antwort:       { type: "object" },
+            name:          { type: "string", minLength: 1, maxLength: 60 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "einrichten");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+
+      const schluessel = await sicherheitsschluesselRegistrierungAbschliessen(z.benutzer.id, request.body.antwort, request.body.name);
+      if (!schluessel) return reply.status(400).send({ fehler: "Registrierung fehlgeschlagen oder abgelaufen – bitte erneut versuchen" });
+
+      // Erster Faktor überhaupt – wie beim Abschluss der App-Einrichtung alte Sitzungen
+      // ohne zweiten Faktor beenden und frische Wiederherstellungscodes mitgeben.
+      const wiederherstellungscodes = await wiederherstellungSicherstellen(z.benutzer.id);
+      const aktualisiert = await prisma.benutzer.update({
+        where: { id: z.benutzer.id }, data: { tokenVersion: { increment: 1 } },
+        select: { id: true, email: true, rolle: true, tokenVersion: true },
+      });
+      await prisma.auditLog.create({
+        data: { benutzerId: z.benutzer.id, aktion: AuditAktion.SICHERHEITSSCHLUESSEL_HINZUGEFUEGT, ip: request.ip, details: { beimLogin: true } },
+      });
+      return reply.send({
+        ...(await anmeldungAbschliessen(request, reply, { ...z.benutzer, tokenVersion: aktualisiert.tokenVersion }, z.bleiben)),
+        wiederherstellungscodes,
       });
     }
   );

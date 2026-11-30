@@ -17,11 +17,16 @@
  * DELETE /api/gehaltstabelle/:id     – Eintrag löschen
  * DELETE /api/gehaltstabelle/eintraege – nur Gehaltsstufen-Einträge löschen, Mitarbeiter/Abteilungen bleiben (nur ADMIN)
  * DELETE /api/gehaltstabelle/alle    – alle Einträge/Mitarbeiter/Abteilungen löschen (nur ADMIN)
+ *
+ * Alle Routen außer /vorlage, /eintraege und /alle verlangen bei eingeschalteter
+ * Einstellung zusätzlich einen zweiten Faktor (lib/gehaltstabelleZugriff.ts) – die
+ * drei zeigen keine echten Personaldaten bzw. sind der Admin-Aufräum-Sonderfall.
  */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { Prisma, Mitarbeiter, Role, AuditAktion } from "@prisma/client";
 import prisma from "../lib/prisma.js";
+import { erfordertZweitenFaktorFuerGehaltstabelle } from "../lib/gehaltstabelleZugriff.js";
 import { authenticate } from "../middleware/auth.js";
 import { erfordert } from "../middleware/rbac.js";
 import { decodeCsvBuffer, parseCsv, parseImportDatum } from "../lib/csv.js";
@@ -429,7 +434,7 @@ export async function gehaltstabelleRouten(app: FastifyInstance): Promise<void> 
   // ── GET / – Einträge auflisten ──────────────────────────────────
   app.get<{ Querystring: ListenFilter }>(
     "/",
-    { preHandler: [authenticate, erfordert(Role.MITGLIED)] },
+    { preHandler: [authenticate, erfordert(Role.MITGLIED), erfordertZweitenFaktorFuerGehaltstabelle] },
     async (request: FastifyRequest<{ Querystring: ListenFilter }>, reply: FastifyReply) => {
       const eintraege = await prisma.gehaltsstufenEintrag.findMany({
         where:   baueWhere(request.query),
@@ -460,7 +465,7 @@ export async function gehaltstabelleRouten(app: FastifyInstance): Promise<void> 
   // ── POST /import – CSV-Import (Dry-Run oder tatsächlich) ────────
   app.post<{ Querystring: { dryRun?: string } }>(
     "/import",
-    { preHandler: [authenticate, erfordert(Role.MITGLIED)] },
+    { preHandler: [authenticate, erfordert(Role.MITGLIED), erfordertZweitenFaktorFuerGehaltstabelle] },
     async (request: FastifyRequest<{ Querystring: { dryRun?: string } }>, reply: FastifyReply) => {
       const dryRun = request.query.dryRun !== "false"; // Standard: true, Frontend übergibt es immer explizit
 
@@ -493,7 +498,7 @@ export async function gehaltstabelleRouten(app: FastifyInstance): Promise<void> 
   // ── POST / – neuen Eintrag anlegen ──────────────────────────────
   app.post<{ Body: NeuerEintrag }>(
     "/",
-    { preHandler: [authenticate, erfordert(Role.MITGLIED)] },
+    { preHandler: [authenticate, erfordert(Role.MITGLIED), erfordertZweitenFaktorFuerGehaltstabelle] },
     async (request: FastifyRequest<{ Body: NeuerEintrag }>, reply: FastifyReply) => {
       const { mitarbeiterId, gruppe, stufe, gehaltAt, gueltigAb, bemerkung, sitzungId } = request.body;
 
@@ -535,7 +540,7 @@ export async function gehaltstabelleRouten(app: FastifyInstance): Promise<void> 
   // ── PUT /:id – Eintrag bearbeiten ───────────────────────────────
   app.put<{ Params: { id: string }; Body: EintragUpdate }>(
     "/:id",
-    { preHandler: [authenticate, erfordert(Role.MITGLIED)] },
+    { preHandler: [authenticate, erfordert(Role.MITGLIED), erfordertZweitenFaktorFuerGehaltstabelle] },
     async (request: FastifyRequest<{ Params: { id: string }; Body: EintragUpdate }>, reply: FastifyReply) => {
       const { id } = request.params;
       const { gruppe, stufe, gehaltAt, gueltigAb, bemerkung } = request.body;
@@ -634,7 +639,7 @@ export async function gehaltstabelleRouten(app: FastifyInstance): Promise<void> 
   // ── DELETE /:id – Eintrag löschen ───────────────────────────────
   app.delete<{ Params: { id: string } }>(
     "/:id",
-    { preHandler: [authenticate, erfordert(Role.MITGLIED)] },
+    { preHandler: [authenticate, erfordert(Role.MITGLIED), erfordertZweitenFaktorFuerGehaltstabelle] },
     async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const { id } = request.params;
       const vorhandener = await prisma.gehaltsstufenEintrag.findUnique({ where: { id } });

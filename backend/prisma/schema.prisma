@@ -259,6 +259,8 @@ enum AuditAktion {
   ZWEI_FAKTOR_EINGERICHTET
   ZWEI_FAKTOR_DEAKTIVIERT
   ZWEI_FAKTOR_ZURUECKGESETZT
+  SICHERHEITSSCHLUESSEL_HINZUGEFUEGT
+  SICHERHEITSSCHLUESSEL_ENTFERNT
   ZUGRIFF_VERWEIGERT
   SITZUNG_ERSTELLT
   SITZUNG_AKTUALISIERT
@@ -339,6 +341,13 @@ model Benutzer {
   zweiFaktorAktiv       Boolean  @default(false) @map("zwei_faktor_aktiv")
   zweiFaktorLetzterSchritt Int?  @map("zwei_faktor_letzter_schritt") // gegen Wiederverwendung eines Codes
   zweiFaktorWiederherstellung String[] @default([]) @map("zwei_faktor_wiederherstellung") // SHA-256 je Code
+
+  // Sicherheitsschlüssel (WebAuthn/FIDO2, siehe lib/sicherheitsschluessel.ts) – zusätzlich zur
+  // Authenticator-App, setzt zweiFaktorAktiv voraus (sonst keine Wiederherstellungscodes, falls
+  // der Schlüssel verloren geht). Die Challenge ist nur zwischen Start und Abschluss einer
+  // Registrierung bzw. Anmeldung gesetzt, danach sofort wieder gelöscht (Einmalgebrauch).
+  webauthnChallenge     String?  @map("webauthn_challenge")
+  sicherheitsschluessel Sicherheitsschluessel[]
 
   istVertretungFuer String?                      @map("ist_vertretung_fuer")
   // Haken „Protokollführung“ = darf protokollieren (z. B. ständige Schriftführung laut GO);
@@ -442,6 +451,26 @@ model PasswortReset {
   benutzer    Benutzer @relation(fields: [benutzerId], references: [id], onDelete: Cascade)
 
   @@map("passwort_resets")
+}
+
+// Registrierter Hardware-Dongle/Passkey (WebAuthn/FIDO2) als zusätzlicher zweiter Faktor
+// neben der Authenticator-App, siehe lib/sicherheitsschluessel.ts. publicKey liegt unverschlüsselt
+// vor – er ist, wie der Name sagt, öffentlich und für sich genommen wertlos.
+model Sicherheitsschluessel {
+  id               String    @id @default(uuid())
+  benutzerId       String    @map("benutzer_id")
+  benutzer         Benutzer  @relation(fields: [benutzerId], references: [id], onDelete: Cascade)
+
+  name             String                                  // frei gewählt, z. B. "Yubikey Büro"
+  credentialId     String    @unique @map("credential_id") // base64url, vom Authenticator erzeugt
+  publicKey        Bytes     @map("public_key")
+  counter          Int       @default(0)                   // Replay-Schutz, siehe verifyAuthenticationResponse
+
+  erstelltAm       DateTime  @default(now()) @map("erstellt_am")
+  zuletztGenutztAm DateTime? @map("zuletzt_genutzt_am")
+
+  @@index([benutzerId])
+  @@map("sicherheitsschluessel")
 }
 
 // ================================================================

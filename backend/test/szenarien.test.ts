@@ -822,3 +822,51 @@ describe("Mailversand: Zertifikat des Mailservers", () => {
     assert.equal(smtpTlsOptionen({ SMTP_TLS_UNSICHER: "true" }).rejectUnauthorized, false);
   });
 });
+
+describe("Gehaltstabelle nur mit zweitem Faktor (Einstellung)", () => {
+  const schalter = (aktiv: boolean) => status("VORSITZ", "PUT", "/api/einstellungen/gehaltstabelle-zweiter-faktor", { aktiv });
+  after(() => schalter(false));
+
+  test("Standard ist aus: Mitglied ohne zweiten Faktor sieht die Gehaltstabelle", async () => {
+    assert.equal(await status("MITGLIED", "GET", "/api/gehaltstabelle"), 200);
+  });
+
+  test("nur Vorsitz/Stellvertretung/Admin dürfen umschalten", async () => {
+    assert.equal(await status("MITGLIED", "PUT", "/api/einstellungen/gehaltstabelle-zweiter-faktor", { aktiv: true }), 403);
+    assert.equal(await schalter(true), 200);
+    assert.equal(await schalter(false), 200);
+  });
+
+  test("eingeschaltet: ohne zweiten Faktor 403, Authenticator-App reicht; Zeitmodell/Überstunden bleiben frei", async () => {
+    assert.equal(await schalter(true), 200);
+    try {
+      const abgewiesen = await anfrage(env, "MITGLIED", "GET", "/api/gehaltstabelle");
+      assert.equal(abgewiesen.statusCode, 403, abgewiesen.body);
+      assert.match(abgewiesen.json().fehler, /zweiter Faktor/);
+
+      // Nicht betroffen – andere Fachseiten mit Personaldaten für den laufenden Fallbetrieb
+      assert.equal(await status("MITGLIED", "GET", "/api/zeitmodell"), 200);
+      assert.equal(await status("MITGLIED", "GET", "/api/ueberstunden"), 200);
+      // Die leere Vorlage zeigt keine echten Daten – bleibt auch ohne zweiten Faktor erreichbar
+      assert.equal(await status("MITGLIED", "GET", "/api/gehaltstabelle/vorlage"), 200);
+
+      await prisma.benutzer.update({ where: { id: env.ids.MITGLIED }, data: { zweiFaktorAktiv: true, zweiFaktorGeheimnis: "x" } });
+      assert.equal(await status("MITGLIED", "GET", "/api/gehaltstabelle"), 200);
+    } finally {
+      await prisma.benutzer.update({ where: { id: env.ids.MITGLIED }, data: { zweiFaktorAktiv: false, zweiFaktorGeheimnis: null } });
+    }
+  });
+
+  test("eingeschaltet: ein Sicherheitsschlüssel allein reicht auch, ohne Authenticator-App", async () => {
+    assert.equal(await schalter(true), 200);
+    try {
+      assert.equal(await status("MITGLIED", "GET", "/api/gehaltstabelle"), 403);
+      await prisma.sicherheitsschluessel.create({
+        data: { benutzerId: env.ids.MITGLIED, name: "Testschlüssel", credentialId: "test-cred-mitglied", publicKey: Buffer.from("x"), counter: 0 },
+      });
+      assert.equal(await status("MITGLIED", "GET", "/api/gehaltstabelle"), 200);
+    } finally {
+      await prisma.sicherheitsschluessel.deleteMany({ where: { benutzerId: env.ids.MITGLIED } });
+    }
+  });
+});

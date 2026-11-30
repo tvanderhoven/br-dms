@@ -1,14 +1,18 @@
 /**
- * Zwei-Faktor-Anmeldung per Authenticator-App (TOTP, RFC 6238)
+ * Zwei-Faktor-Anmeldung per Authenticator-App (TOTP, RFC 6238). Gleichrangige
+ * Alternative dazu: der Sicherheitsschlüssel (WebAuthn/FIDO2, lib/sicherheitsschluessel.ts) –
+ * wer sein privates Handy nicht dafür nutzen will, nimmt stattdessen einen Hardware-Dongle.
+ * Beide zusammen geht auch; Wiederherstellungscodes sichern beide gleichermaßen ab und
+ * entstehen beim jeweils ersten Faktor überhaupt (wiederherstellungSicherstellen unten).
  *
  * Bewusst ohne eigene TOTP-Bibliothek: Das Verfahren ist ein HMAC-SHA1 über
  * einen 30-Sekunden-Zähler – das deckt node:crypto ab. Nur der QR-Code kommt
  * aus dem Paket "qrcode".
  *
  * Schalter in Einstellungen → Sicherheit (nur Admin):
- *   aus        – Standard; niemand wird nach einem Code gefragt, auch wer ihn eingerichtet hat
- *   freiwillig – jede Person kann sie unter „Mein Konto“ einrichten
- *   + Pflicht-Rollen – diese Rollen müssen sie beim nächsten Login einrichten
+ *   aus        – Standard; niemand wird nach einem zweiten Faktor gefragt, auch wer einen eingerichtet hat
+ *   freiwillig – jede Person kann App und/oder Schlüssel unter „Mein Konto“ einrichten
+ *   + Pflicht-Rollen – diese Rollen brauchen beim nächsten Login eins von beiden
  */
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
@@ -212,23 +216,29 @@ export async function einrichtungAbschliessen(benutzerId: string, eingabe: strin
   return { benutzer: neu, wiederherstellungscodes: codes.klartext };
 }
 
-/** 2FA komplett entfernen (selbst abgeschaltet oder vom Vorsitz zurückgesetzt) */
+/**
+ * Authenticator-App abschalten (selbst oder vom Vorsitz zurückgesetzt). Lässt die
+ * Wiederherstellungscodes bewusst unberührt – ob die noch gebraucht werden, hängt
+ * davon ab, ob noch ein Sicherheitsschlüssel übrig ist (siehe routes/konto.ts).
+ */
 export const ZWEI_FAKTOR_LEEREN: Prisma.BenutzerUpdateInput = {
-  zweiFaktorGeheimnis: null, zweiFaktorAktiv: false, zweiFaktorLetzterSchritt: null, zweiFaktorWiederherstellung: [],
+  zweiFaktorGeheimnis: null, zweiFaktorAktiv: false, zweiFaktorLetzterSchritt: null,
 };
 
 /**
  * Code beim Login prüfen: 6 Ziffern = Authenticator-App, sonst Wiederherstellungscode
- * (wird dabei verbraucht). true = durch.
+ * (wird dabei verbraucht). true = durch. Der Wiederherstellungscode funktioniert auch
+ * ohne aktive Authenticator-App – er sichert genauso den Sicherheitsschlüssel ab.
  */
 export async function anmeldeCodePruefen(benutzerId: string, eingabe: string): Promise<{ ok: boolean; wiederherstellung?: boolean; restCodes?: number }> {
   const b = await prisma.benutzer.findUnique({
     where:  { id: benutzerId },
     select: { zweiFaktorGeheimnis: true, zweiFaktorAktiv: true, zweiFaktorLetzterSchritt: true, zweiFaktorWiederherstellung: true },
   });
-  if (!b?.zweiFaktorAktiv || !b.zweiFaktorGeheimnis) return { ok: false };
+  if (!b) return { ok: false };
 
   if (/^\s*\d{3}\s*\d{3}\s*$/.test(eingabe)) {
+    if (!b.zweiFaktorAktiv || !b.zweiFaktorGeheimnis) return { ok: false };
     const schritt = codePruefen(geheimnisEntschluesseln(benutzerId, b.zweiFaktorGeheimnis), eingabe, b.zweiFaktorLetzterSchritt);
     if (schritt === null) return { ok: false };
     // Bedingt aktualisieren: zwei gleichzeitige Anfragen mit demselben Code kommen nicht beide durch
@@ -247,4 +257,16 @@ export async function anmeldeCodePruefen(benutzerId: string, eingabe: string): P
     data:  { zweiFaktorWiederherstellung: rest },
   });
   return { ok: count === 1, wiederherstellung: true, restCodes: rest.length };
+}
+
+/**
+ * Wiederherstellungscodes erzeugen, falls es noch keine gibt – also beim allerersten
+ * Faktor überhaupt, ob Authenticator-App oder Sicherheitsschlüssel. null = gab schon welche.
+ */
+export async function wiederherstellungSicherstellen(benutzerId: string): Promise<string[] | null> {
+  const b = await prisma.benutzer.findUnique({ where: { id: benutzerId }, select: { zweiFaktorWiederherstellung: true } });
+  if (!b || b.zweiFaktorWiederherstellung.length > 0) return null;
+  const codes = neueWiederherstellungscodes();
+  await prisma.benutzer.update({ where: { id: benutzerId }, data: { zweiFaktorWiederherstellung: codes.hashes } });
+  return codes.klartext;
 }

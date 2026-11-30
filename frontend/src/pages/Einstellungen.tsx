@@ -827,8 +827,9 @@ function ZweiFaktorEinstellung() {
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
       <h2 className="font-semibold text-gray-800 mb-1">Zwei-Faktor-Anmeldung</h2>
       <p className="text-sm text-gray-500 mb-4">
-        Zusätzlich zum Passwort ein 6-stelliger Code aus einer Authenticator-App. Eingerichtet wird sie
-        von jeder Person selbst unter „Mein Konto“ (Klick auf den eigenen Namen).
+        Zusätzlich zum Passwort ein 6-stelliger Code aus einer Authenticator-App oder ein
+        Sicherheitsschlüssel (Hardware-Dongle, z. B. YubiKey) – beides gleichwertig, auch beides zugleich
+        geht. Eingerichtet wird sie von jeder Person selbst unter „Mein Konto“ (Klick auf den eigenen Namen).
       </p>
       {!r ? (
         fehler ? <p className="text-red-700 text-sm">{fehler}</p> : <div className="flex items-center text-gray-400 text-sm"><Loader2 size={16} className="animate-spin mr-2" /> Laden…</div>
@@ -857,8 +858,9 @@ function ZweiFaktorEinstellung() {
                 ))}
               </div>
               <p className="text-xs text-gray-500 mt-2">
-                Wer betroffen ist und sie noch nicht eingerichtet hat, wird bei der nächsten Anmeldung durch die Einrichtung geführt.
-                Ein Diensthandy mit Authenticator-App muss dann vorhanden sein.
+                Wer betroffen ist und noch nichts eingerichtet hat, wird bei der nächsten Anmeldung durch die Einrichtung
+                geführt und wählt dort zwischen Authenticator-App und Sicherheitsschlüssel. Wer kein privates Handy dafür
+                nutzen will, kommt also auch mit einem Hardware-Dongle allein durch.
               </p>
             </div>
           )}
@@ -874,6 +876,59 @@ function ZweiFaktorEinstellung() {
             {gespeichert && <span className="text-green-700 text-sm">Gespeichert.</span>}
           </div>
           {fehler && <p className="text-red-700 text-sm">{fehler}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Gehaltstabelle nur mit zweitem Faktor (siehe lib/gehaltstabelleZugriff.ts) ──
+// Anders als die Einstellung oben: betrifft nur die Gehaltstabelle selbst, nicht
+// die allgemeine Zwei-Faktor-Pflicht – und Vorsitz/Stellvertretung dürfen sie setzen.
+function GehaltstabelleZweiterFaktorEinstellung() {
+  const [aktiv, setAktiv]             = useState<boolean | null>(null);
+  const [speichern, setSpeichern]     = useState(false);
+  const [gespeichert, setGespeichert] = useState(false);
+  const [fehler, setFehler]           = useState("");
+
+  useEffect(() => {
+    api.einstellungen.gehaltstabelleZweiterFaktor().then(r => setAktiv(r.aktiv)).catch(e => setFehler(e instanceof Error ? e.message : "Fehler"));
+  }, []);
+
+  async function umschalten() {
+    if (aktiv === null) return;
+    setFehler("");
+    setSpeichern(true);
+    try {
+      const r = await api.einstellungen.gehaltstabelleZweiterFaktorSpeichern(!aktiv);
+      setAktiv(r.aktiv);
+      setGespeichert(true);
+      setTimeout(() => setGespeichert(false), 3000);
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Speichern fehlgeschlagen");
+    } finally {
+      setSpeichern(false);
+    }
+  }
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+      <h2 className="font-semibold text-gray-800 mb-1">Gehaltstabelle nur mit zweitem Faktor</h2>
+      <p className="text-sm text-gray-500 mb-4">
+        Betrifft nur die Gehaltstabelle selbst (Historie, Export, Vergleich über Abteilungen) – auf Empfehlung
+        des Datenschutzbeauftragten als besonders sensible Personaldaten. Anhörungen, Zeitmodell und
+        Überstunden bleiben wie bisher ohne zweiten Faktor erreichbar.
+      </p>
+      {aktiv === null ? (
+        fehler ? <p className="text-red-700 text-sm">{fehler}</p> : <div className="flex items-center text-gray-400 text-sm"><Loader2 size={16} className="animate-spin mr-2" /> Laden…</div>
+      ) : (
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={aktiv} onChange={umschalten} disabled={speichern} className="rounded-sm border-gray-300" />
+            <span className="text-sm text-gray-700">Nur mit aktiver Authenticator-App oder Sicherheitsschlüssel sichtbar</span>
+          </label>
+          {fehler && <p className="text-red-700 text-sm">{fehler}</p>}
+          {gespeichert && <span className="text-green-700 text-sm">Gespeichert.</span>}
         </div>
       )}
     </div>
@@ -1897,6 +1952,7 @@ function SystemTab() {
 
       {meineRolle === "ADMIN" && <SicherheitEinstellung />}
       {meineRolle === "ADMIN" && <ZweiFaktorEinstellung />}
+      {meineRolle && ["VORSITZ", "STELLVERTRETER", "ADMIN"].includes(meineRolle) && <GehaltstabelleZweiterFaktorEinstellung />}
       {meineRolle === "ADMIN" && <GehaltstabelleGefahrenzone />}
     </div>
   );

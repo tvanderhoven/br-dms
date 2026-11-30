@@ -41,6 +41,7 @@ export default function Gehaltstabelle() {
   const [abteilungen, setAbteilungen] = useState<Abteilung[]>([]);
   const [mitarbeiterListe, setMitarbeiterListe] = useState<Mitarbeiter[]>([]);
   const [laden, setLaden]           = useState(true);
+  const [fehler, setFehler]         = useState("");
   const [modal, setModal]           = useState(false);
   const [bearbeitet, setBearbeitet] = useState<GehaltsstufenEintrag | null>(null);
   const [neuerEintragFuerId, setNeuerEintragFuerId] = useState<string | undefined>(undefined);
@@ -106,6 +107,7 @@ export default function Gehaltstabelle() {
 
   async function laden_() {
     setLaden(true);
+    setFehler("");
     try {
       const eintraege = await api.gehaltstabelle.liste({
         abteilungId:   filterAbteilung || undefined,
@@ -119,6 +121,9 @@ export default function Gehaltstabelle() {
         setAlleEintraege(alle);
         setMitarbeiterIdsMitEintrag(new Set(alle.map(e => e.mitarbeiterId)));
       }).catch(() => {});
+    } catch (err) {
+      setListe([]);
+      setFehler(err instanceof Error ? err.message : "Gehaltstabelle konnte nicht geladen werden");
     } finally {
       setLaden(false);
     }
@@ -292,7 +297,14 @@ export default function Gehaltstabelle() {
         <StatistikTab eintraege={alleEintraege} nurAktive={nurAktive} aufMitarbeiterSpringen={aufMitarbeiterSpringen} />
       )}
 
-      {tab === "liste" && (
+      {tab === "liste" && fehler && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-5 text-sm text-amber-800 flex items-center gap-2">
+          <AlertTriangle size={16} className="shrink-0" />
+          <span>{fehler} <RouterLink to="/konto" className="underline font-medium">Zu „Mein Konto“</RouterLink></span>
+        </div>
+      )}
+
+      {tab === "liste" && !fehler && (
       <>
       {/* Filter */}
       <div className="bg-white border border-gray-200 rounded-xl p-4 mb-5 flex flex-wrap gap-3 items-center">

@@ -1,6 +1,6 @@
 import { useEffect, useState, FormEvent } from "react";
-import { UserPlus, KeyRound, Power, Trash2, Loader2, X, Shield, Users, Info, ShieldCheck, ShieldOff, FileCheck, Upload } from "lucide-react";
-import { api, Benutzer, Rolle, Geschlecht } from "../lib/api";
+import { UserPlus, KeyRound, Power, Trash2, Loader2, X, Shield, Users, Info, ShieldCheck, ShieldOff, FileCheck, Upload, Fingerprint } from "lucide-react";
+import { api, Benutzer, Rolle, Geschlecht, Sicherheitsschluessel } from "../lib/api";
 
 const GESCHLECHT_LABEL: Record<Geschlecht, string> = {
   MAENNLICH: "Männlich",
@@ -36,6 +36,7 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
   const [laden, setLaden]             = useState(true);
   const [neuOffen, setNeuOffen]       = useState(false);
   const [resetId, setResetId]         = useState<string | null>(null);
+  const [schluesselBenutzer, setSchluesselBenutzer] = useState<Benutzer | null>(null);
   const [fehler, setFehler]           = useState("");
   // Admin ohne Inhaltszugriff setzt keine fremden Passwörter (Backend sperrt das auch)
   const [ohneInhalt, setOhneInhalt]   = useState(false);
@@ -65,7 +66,7 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
   }
 
   async function zweiFaktorZuruecksetzen(b: Benutzer) {
-    if (!confirm(`Zwei-Faktor-Anmeldung von ${b.name} entfernen?\n\nDie Person wird abgemeldet und meldet sich danach nur mit Passwort an. Ist sie für ihre Rolle Pflicht, wird sie beim nächsten Login neu eingerichtet.`)) return;
+    if (!confirm(`Zweiten Faktor von ${b.name} komplett entfernen (Authenticator-App UND alle Sicherheitsschlüssel)?\n\nDie Person wird abgemeldet und meldet sich danach nur mit Passwort an. Ist sie für ihre Rolle Pflicht, wird sie beim nächsten Login neu eingerichtet.`)) return;
     setFehler("");
     try {
       await apiFetch(`/api/benutzer/${b.id}/zwei-faktor-zuruecksetzen`, "POST", {}); // leerer Body: Fastify lehnt JSON-Content-Type ohne Body ab
@@ -249,8 +250,13 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
                       {b.aktiv ? "Aktiv" : "Deaktiviert"}
                     </span>
                     {b.zweiFaktorAktiv && (
-                      <span title="Zwei-Faktor-Anmeldung eingerichtet" className="ml-1 inline-flex items-center text-green-700 align-middle">
+                      <span title="Authenticator-App eingerichtet" className="ml-1 inline-flex items-center text-green-700 align-middle">
                         <ShieldCheck size={14} />
+                      </span>
+                    )}
+                    {!!b.sicherheitsschluesselAnzahl && (
+                      <span title={`${b.sicherheitsschluesselAnzahl} Sicherheitsschlüssel registriert`} className="ml-1 inline-flex items-center text-green-700 align-middle">
+                        <Fingerprint size={14} />
                       </span>
                     )}
                   </td>
@@ -272,14 +278,25 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
                         PW reset
                       </button>}
 
-                      {!ohneInhalt && b.zweiFaktorAktiv && b.id !== meinId && (
+                      {!ohneInhalt && (b.zweiFaktorAktiv || !!b.sicherheitsschluesselAnzahl) && b.id !== meinId && (
                         <button
                           onClick={() => zweiFaktorZuruecksetzen(b)}
-                          title="Zwei-Faktor-Anmeldung entfernen (z. B. Handy verloren) – die Person meldet sich danach nur mit Passwort an"
+                          title="Zweiten Faktor komplett entfernen (App und Schlüssel, z. B. beides verloren) – die Person meldet sich danach nur mit Passwort an"
                           className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-sm transition-colors"
                         >
                           <ShieldOff size={13} />
                           2FA reset
+                        </button>
+                      )}
+
+                      {!ohneInhalt && !!b.sicherheitsschluesselAnzahl && b.id !== meinId && (
+                        <button
+                          onClick={() => setSchluesselBenutzer(b)}
+                          title="Sicherheitsschlüssel (Hardware-Dongles) einsehen oder einzeln entfernen (z. B. einer verloren)"
+                          className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-[rgb(var(--accent))] hover:bg-accent/5 rounded-sm transition-colors"
+                        >
+                          <Fingerprint size={13} />
+                          Schlüssel
                         </button>
                       )}
 
@@ -330,6 +347,13 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
           benutzerName={benutzer.find(b => b.id === resetId)?.name ?? ""}
           onSchliessen={() => setResetId(null)}
           onErfolg={() => setResetId(null)}
+        />
+      )}
+
+      {schluesselBenutzer && (
+        <SicherheitsschluesselModal
+          benutzer={schluesselBenutzer}
+          onSchliessen={() => setSchluesselBenutzer(null)}
         />
       )}
     </div>
@@ -576,6 +600,54 @@ function PasswortResetModal({ benutzerId, benutzerName, onSchliessen, onErfolg }
         {fehler && <Fehlerbox>{fehler}</Fehlerbox>}
         <Buttons laden={laden} onAbbrechen={onSchliessen} submitLabel="Passwort setzen" />
       </form>
+    </Modal>
+  );
+}
+
+// ── Sicherheitsschlüssel einer Person einsehen/entfernen (registrieren geht nur bei ihr selbst) ──
+function SicherheitsschluesselModal({ benutzer, onSchliessen }: { benutzer: Benutzer; onSchliessen: () => void }) {
+  const [liste, setListe]   = useState<Sicherheitsschluessel[] | null>(null);
+  const [fehler, setFehler] = useState("");
+
+  function laden() {
+    apiFetch(`/api/benutzer/${benutzer.id}/sicherheitsschluessel`, "GET")
+      .then(setListe)
+      .catch(err => setFehler(err instanceof Error ? err.message : "Fehler"));
+  }
+  useEffect(laden, []);
+
+  async function entfernen(s: Sicherheitsschluessel) {
+    if (!confirm(`„${s.name}“ entfernen?`)) return;
+    try {
+      await apiFetch(`/api/benutzer/${benutzer.id}/sicherheitsschluessel/${s.id}`, "DELETE");
+      laden();
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Fehler");
+    }
+  }
+
+  return (
+    <Modal titel={`Sicherheitsschlüssel: ${benutzer.name}`} onSchliessen={onSchliessen}>
+      {fehler && <div className="mb-3"><Fehlerbox>{fehler}</Fehlerbox></div>}
+      {!liste ? (
+        <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Laden…</p>
+      ) : liste.length === 0 ? (
+        <p className="text-sm text-gray-500">Kein Hardware-Dongle registriert.</p>
+      ) : (
+        <ul className="space-y-2">
+          {liste.map(s => (
+            <li key={s.id} className="flex items-center justify-between gap-2 text-sm">
+              <span className="flex items-center gap-2 text-gray-800"><Fingerprint size={14} className="text-gray-400" /> {s.name}</span>
+              <button onClick={() => entfernen(s)} className="text-gray-400 hover:text-red-600" title="Entfernen">
+                <Trash2 size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-xs text-gray-400 mt-4">
+        Ein neuer Schlüssel lässt sich nur von der Person selbst unter „Mein Konto“ registrieren.
+      </p>
     </Modal>
   );
 }

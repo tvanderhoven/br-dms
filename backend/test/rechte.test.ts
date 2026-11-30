@@ -31,8 +31,12 @@ const OEFFENTLICH = new Set([
   "GET /health",
   "POST /api/auth/login",
   "POST /api/auth/login/zweiter-faktor",        // mit Zwischen-Token nach richtigem Passwort
+  "POST /api/auth/login/sicherheitsschluessel/start",        // Alternative zum Code: Hardware-Dongle
+  "POST /api/auth/login/sicherheitsschluessel/abschliessen",
   "POST /api/auth/login/einrichten/start",
   "POST /api/auth/login/einrichten/bestaetigen",
+  "POST /api/auth/login/einrichten/sicherheitsschluessel/start",
+  "POST /api/auth/login/einrichten/sicherheitsschluessel/abschliessen",
   "POST /api/auth/passwort-vergessen",
   "POST /api/auth/passwort-reset",
   "POST /api/kummerkasten",                 // anonymer Kummerkasten, rate-limited

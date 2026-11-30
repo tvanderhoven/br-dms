@@ -16,6 +16,8 @@
  * PUT  /api/einstellungen/themen-loeschfrist – festlegen (VORSITZ; 0 = nie automatisch)
  * GET  /api/einstellungen/audit-loeschfrist – Jahre, bis ein Audit-Log-Eintrag gelöscht wird (VORSITZ)
  * PUT  /api/einstellungen/audit-loeschfrist – festlegen (VORSITZ; 0 = nie automatisch)
+ * GET  /api/einstellungen/gehaltstabelle-zweiter-faktor – Gehaltstabelle nur mit zweitem Faktor?
+ * PUT  /api/einstellungen/gehaltstabelle-zweiter-faktor – festlegen (VORSITZ, auch ADMIN per Rang)
  */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
@@ -36,6 +38,7 @@ import { AUDIT_LOESCHFRIST_JAHRE, AUDIT_LOESCHFRIST_STANDARD } from "../lib/audi
 import { EINLADUNG_DETAIL, einladungDetailStandard, istEinladungDetail } from "../lib/einladungDetail.js";
 import { ermittleBackupSaetze } from "../lib/backups.js";
 import { zweiFaktorRichtlinie, ZWEI_FAKTOR_MODUS, ZWEI_FAKTOR_PFLICHT } from "../lib/zweiFaktor.js";
+import { gehaltstabelleBrauchtZweitenFaktor, GEHALTSTABELLE_ZWEITER_FAKTOR } from "../lib/gehaltstabelleZugriff.js";
 import { BackupWorker } from "../workers/backup.worker.js";
 import { updateHinweis, installierteVersion } from "../lib/updateCheck.js";
 import { BUNDESLAENDER, ZUSATZ_FEIERTAGE, feiertage, istBundesland, istZusatzFeiertag } from "../lib/feiertage.js";
@@ -396,6 +399,42 @@ export async function einstellungenRouten(app: FastifyInstance): Promise<void> {
         data: { benutzerId: request.benutzer.sub, aktion: AuditAktion.EINSTELLUNG_GEAENDERT, ip: request.ip, details: { zweiFaktor: { modus, pflichtRollen } } },
       });
       return reply.send(await zweiFaktorRichtlinie());
+    }
+  );
+
+  // ── Gehaltstabelle nur mit zweitem Faktor (siehe lib/gehaltstabelleZugriff.ts) ──
+  // Lesen alle (Gehaltstabellen-Seite muss wissen, ob sie warnen soll), ändern
+  // Vorsitz/Stellvertretung/Admin – anders als die allgemeine 2FA-Pflicht oben,
+  // die nur der Admin einstellt, weil es hier um eine einzelne Fachseite geht.
+  app.get(
+    "/gehaltstabelle-zweiter-faktor",
+    { preHandler: [authenticate] },
+    async (_request, reply) => reply.send({ aktiv: await gehaltstabelleBrauchtZweitenFaktor() })
+  );
+
+  app.put<{ Body: { aktiv: boolean } }>(
+    "/gehaltstabelle-zweiter-faktor",
+    {
+      preValidation: [authenticate, erfordert(Role.VORSITZ)],
+      schema: { body: { type: "object", required: ["aktiv"], properties: { aktiv: { type: "boolean" } } } },
+    },
+    async (request, reply) => {
+      const { aktiv } = request.body;
+      await prisma.systemEinstellung.upsert({
+        where:  { schluessel: GEHALTSTABELLE_ZWEITER_FAKTOR },
+        update: { wert: String(aktiv) },
+        create: { schluessel: GEHALTSTABELLE_ZWEITER_FAKTOR, wert: String(aktiv) },
+      });
+      await prisma.auditLog.create({
+        data: {
+          benutzerId: request.benutzer.sub,
+          aktion:     AuditAktion.EINSTELLUNG_GEAENDERT,
+          ip:         request.ip,
+          userAgent:  request.headers["user-agent"] ?? null,
+          details:    { einstellung: GEHALTSTABELLE_ZWEITER_FAKTOR, wert: aktiv },
+        },
+      });
+      return reply.send({ aktiv });
     }
   );
 

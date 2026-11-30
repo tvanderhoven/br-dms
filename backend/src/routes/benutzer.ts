@@ -5,6 +5,8 @@
  * POST   /api/benutzer          – neuen Benutzer anlegen
  * PATCH  /api/benutzer/:id      – Rolle / Status ändern
  * POST   /api/benutzer/:id/passwort-reset – Passwort zurücksetzen
+ * GET    /api/benutzer/:id/sicherheitsschluessel               – registrierte Hardware-Dongles einsehen
+ * DELETE /api/benutzer/:id/sicherheitsschluessel/:schluesselId – einen davon entfernen
  */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
@@ -15,6 +17,7 @@ import { multipartLesen } from "../lib/multipartLesen.js";
 import { istEmailAdresse } from "../lib/emailAdresse.js";
 import { hashPassword } from "../lib/password.js";
 import { ZWEI_FAKTOR_LEEREN } from "../lib/zweiFaktor.js";
+import { alleLoeschen as sicherheitsschluesselAlleLoeschen, liste as sicherheitsschluesselListe, loeschen as sicherheitsschluesselLoeschen } from "../lib/sicherheitsschluessel.js";
 import { authenticate } from "../middleware/auth.js";
 import { erfordert } from "../middleware/rbac.js";
 import { istTechnikAdmin } from "../lib/adminZugriff.js";
@@ -89,10 +92,15 @@ export async function benutzerRouten(app: FastifyInstance): Promise<void> {
           verschwiegenheitBestaetigtAm: leitung,
           verschwiegenheitDateiname:    leitung,
           zweiFaktorAktiv:  leitung,
+          _count: { select: { sicherheitsschluessel: true } },
         },
         orderBy: [{ rolle: "asc" }, { name: "asc" }],
       });
-      return reply.send(benutzer);
+      // Gleiche Begründung wie bei zweiFaktorAktiv oben: nicht für alle Rollen sichtbar
+      return reply.send(benutzer.map(({ _count, ...b }) => ({
+        ...b,
+        ...(leitung ? { sicherheitsschluesselAnzahl: _count.sicherheitsschluessel } : {}),
+      })));
     }
   );
 
@@ -421,14 +429,58 @@ export async function benutzerRouten(app: FastifyInstance): Promise<void> {
 
       await prisma.benutzer.update({
         where: { id: benutzer.id },
-        data:  { ...ZWEI_FAKTOR_LEEREN, tokenVersion: { increment: 1 } }, // bestehende Sitzungen enden
+        // bestehende Sitzungen enden; Wiederherstellungscodes leer, da gleich auch die Schlüssel weg sind
+        data:  { ...ZWEI_FAKTOR_LEEREN, zweiFaktorWiederherstellung: [], tokenVersion: { increment: 1 } },
       });
+      await sicherheitsschluesselAlleLoeschen(benutzer.id); // kompletter Reset: App UND alle Schlüssel
       await prisma.auditLog.create({
         data: {
           benutzerId: request.benutzer.sub,
           aktion:     AuditAktion.ZWEI_FAKTOR_ZURUECKGESETZT,
           ip:         request.ip,
           details:    { betroffener: benutzer.email },
+        },
+      });
+      return reply.send({ ok: true });
+    }
+  );
+
+  // ── Sicherheitsschlüssel einer anderen Person einsehen/entfernen ──
+  // Registrieren kann der Vorsitz nicht – das Schlüsselpaar entsteht auf dem Dongle der
+  // betroffenen Person selbst, das lässt sich nicht aus der Ferne auslösen.
+  app.get<{ Params: { id: string } }>(
+    "/:id/sicherheitsschluessel",
+    { preHandler: [authenticate, erfordert(Role.VORSITZ)] },
+    async (request, reply) => {
+      if (await istTechnikAdmin(request.benutzer.rolle)) {
+        return reply.status(403).send({ fehler: "Die Zwei-Faktor-Anmeldung verwaltet in dieser Installation der Vorsitz" });
+      }
+      return reply.send(await sicherheitsschluesselListe(request.params.id));
+    }
+  );
+
+  app.delete<{ Params: { id: string; schluesselId: string } }>(
+    "/:id/sicherheitsschluessel/:schluesselId",
+    { preHandler: [authenticate, erfordert(Role.VORSITZ)] },
+    async (request, reply) => {
+      if (await istTechnikAdmin(request.benutzer.rolle)) {
+        return reply.status(403).send({ fehler: "Die Zwei-Faktor-Anmeldung verwaltet in dieser Installation der Vorsitz" });
+      }
+      const betroffener = await prisma.benutzer.findUnique({ where: { id: request.params.id }, select: { zweiFaktorAktiv: true } });
+      if (!betroffener) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
+      const letzterFaktor = !betroffener.zweiFaktorAktiv && (await sicherheitsschluesselListe(request.params.id)).length <= 1;
+
+      const entfernt = await sicherheitsschluesselLoeschen(request.params.id, request.params.schluesselId);
+      if (!entfernt) return reply.status(404).send({ fehler: "Schlüssel nicht gefunden" });
+      if (letzterFaktor) {
+        await prisma.benutzer.update({ where: { id: request.params.id }, data: { zweiFaktorWiederherstellung: [] } });
+      }
+      await prisma.auditLog.create({
+        data: {
+          benutzerId: request.benutzer.sub,
+          aktion:     AuditAktion.SICHERHEITSSCHLUESSEL_ENTFERNT,
+          ip:         request.ip,
+          details:    { betroffenerId: request.params.id, durchVorsitz: true },
         },
       });
       return reply.send({ ok: true });

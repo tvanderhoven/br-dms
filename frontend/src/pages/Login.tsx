@@ -1,6 +1,7 @@
 import { useEffect, useState, FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { Loader2, ShieldCheck, Fingerprint } from "lucide-react";
+import { startAuthentication, startRegistration, type RegistrationResponseJSON } from "@simplewebauthn/browser";
 import { api, ZweiFaktorEinrichtung } from "../lib/api";
 import BrDmsLogo from "../components/BrDmsLogo";
 import { demoVariante, demoVarianteSetzen, type DemoVariante } from "../demo/variante";
@@ -23,8 +24,10 @@ function sicheresZiel(next: string | null): string {
 // Schritte nach dem Passwort, wenn die Zwei-Faktor-Anmeldung greift
 type Schritt =
   | { art: "passwort" }
-  | { art: "code"; zwischenToken: string }
-  | { art: "einrichten"; zwischenToken: string; daten: ZweiFaktorEinrichtung | null }
+  | { art: "code"; zwischenToken: string; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean }
+  | { art: "einrichten-wahl"; zwischenToken: string }
+  | { art: "einrichten-app"; zwischenToken: string; daten: ZweiFaktorEinrichtung }
+  | { art: "einrichten-schluessel"; zwischenToken: string; antwort: RegistrationResponseJSON }
   | { art: "codes"; token: string; codes: string[] };
 
 const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
@@ -43,6 +46,7 @@ export default function Login() {
   const [schritt, setSchritt]   = useState<Schritt>({ art: "passwort" });
   const [code, setCode]         = useState("");
   const [mitWiederherstellung, setMitWiederherstellung] = useState(false);
+  const [codeFormOffen, setCodeFormOffen] = useState(true);
   const [variante, setVariante] = useState<DemoVariante>(() => DEMO_MODE ? demoVariante() : "angelehnt");
 
   function fertig(token: string) {
@@ -58,10 +62,14 @@ export default function Login() {
     try {
       const antwort = await api.auth.login(email, passwort, eingeloggtBleiben);
       if (antwort.zweiterFaktor) {
-        setSchritt({ art: "code", zwischenToken: antwort.zwischenToken });
+        setCodeFormOffen(antwort.authenticatorAppAktiv);
+        setMitWiederherstellung(!antwort.authenticatorAppAktiv);
+        setSchritt({
+          art: "code", zwischenToken: antwort.zwischenToken,
+          sicherheitsschluesselVerfuegbar: antwort.sicherheitsschluesselVerfuegbar, authenticatorAppAktiv: antwort.authenticatorAppAktiv,
+        });
       } else if (antwort.einrichtungNoetig) {
-        const daten = await api.auth.einrichtenStart(antwort.zwischenToken);
-        setSchritt({ art: "einrichten", zwischenToken: antwort.zwischenToken, daten });
+        setSchritt({ art: "einrichten-wahl", zwischenToken: antwort.zwischenToken });
       } else {
         fertig(antwort.token);
       }
@@ -92,50 +100,144 @@ export default function Login() {
     }
   }
 
+  async function mitSicherheitsschluesselAnmelden() {
+    if (schritt.art !== "code") return;
+    setFehler("");
+    setLaden(true);
+    try {
+      const optionen = await api.auth.sicherheitsschluesselStart(schritt.zwischenToken);
+      const antwort = await startAuthentication({ optionsJSON: optionen });
+      const { token } = await api.auth.sicherheitsschluesselAbschliessen(schritt.zwischenToken, antwort);
+      fertig(token);
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Anmeldung fehlgeschlagen");
+      if (err instanceof Error && err.message.includes("abgelaufen")) zurueck();
+    } finally {
+      setLaden(false);
+    }
+  }
+
+  // Pflicht-Einrichtung, Alternative zur Authenticator-App: Dongle gleich abfragen,
+  // danach nur noch den Namen vergeben (sicherheitsschluessel/abschliessen braucht beides)
+  async function sicherheitsschluesselEinrichtenStarten() {
+    if (schritt.art !== "einrichten-wahl") return;
+    setFehler("");
+    setLaden(true);
+    try {
+      const optionen = await api.auth.einrichtenSicherheitsschluesselStart(schritt.zwischenToken);
+      const antwort = await startRegistration({ optionsJSON: optionen });
+      setSchritt({ art: "einrichten-schluessel", zwischenToken: schritt.zwischenToken, antwort });
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Fehler");
+    } finally {
+      setLaden(false);
+    }
+  }
+
+  async function authenticatorAppEinrichtenStarten() {
+    if (schritt.art !== "einrichten-wahl") return;
+    setFehler("");
+    setLaden(true);
+    try {
+      const daten = await api.auth.einrichtenStart(schritt.zwischenToken);
+      setSchritt({ art: "einrichten-app", zwischenToken: schritt.zwischenToken, daten });
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Fehler");
+    } finally {
+      setLaden(false);
+    }
+  }
+
   function zurueck() {
     setSchritt({ art: "passwort" });
     setCode("");
     setPasswort("");
     setMitWiederherstellung(false);
+    setCodeFormOffen(true);
   }
 
   if (schritt.art !== "passwort") {
     return (
       <Rahmen>
         {schritt.art === "code" && (
-          <form onSubmit={codeSenden} className="space-y-4">
+          <div className="space-y-4">
             <Titel text="Bestätigungscode" />
-            <p className="text-sm text-gray-600">
-              {mitWiederherstellung
-                ? "Einen deiner Wiederherstellungscodes eingeben – er ist danach verbraucht."
-                : "Den 6-stelligen Code aus deiner Authenticator-App eingeben."}
-            </p>
-            <CodeFeld key={String(mitWiederherstellung)} wert={code} onAendern={setCode} wiederherstellung={mitWiederherstellung} />
-            {fehler && <Fehler text={fehler} />}
-            <button
-              type="submit"
-              disabled={laden || !code.trim()}
-              className="w-full bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
-            >
-              {laden && <Loader2 size={16} className="animate-spin" />}
-              Anmelden
-            </button>
-            <div className="flex justify-between text-sm">
-              <button type="button" onClick={zurueck} className="text-gray-500 hover:underline">Zurück</button>
-              <button type="button" onClick={() => { setMitWiederherstellung(w => !w); setCode(""); setFehler(""); }}
-                className="text-[rgb(var(--accent))] hover:underline">
-                {mitWiederherstellung ? "Code aus der App" : "Handy nicht zur Hand?"}
+
+            {schritt.sicherheitsschluesselVerfuegbar && (
+              <button
+                type="button"
+                disabled={laden}
+                onClick={mitSicherheitsschluesselAnmelden}
+                className={`w-full flex items-center justify-center gap-1.5 disabled:opacity-60 font-medium py-2 rounded-lg transition-colors ${
+                  schritt.authenticatorAppAktiv
+                    ? "border border-gray-300 text-sm text-gray-700 hover:bg-gray-50"
+                    : "bg-[rgb(var(--accent))] hover:brightness-90 text-white"
+                }`}
+              >
+                <Fingerprint size={15} /> Mit Sicherheitsschlüssel anmelden
               </button>
-            </div>
-          </form>
+            )}
+
+            {schritt.sicherheitsschluesselVerfuegbar && !codeFormOffen && (
+              <button type="button" onClick={() => setCodeFormOffen(true)} className="w-full text-sm text-gray-500 hover:underline">
+                {schritt.authenticatorAppAktiv ? "Stattdessen Code eingeben" : "Stattdessen Wiederherstellungscode eingeben"}
+              </button>
+            )}
+
+            {codeFormOffen && (
+              <form onSubmit={codeSenden} className="space-y-4">
+                <p className="text-sm text-gray-600">
+                  {mitWiederherstellung
+                    ? "Einen deiner Wiederherstellungscodes eingeben – er ist danach verbraucht."
+                    : "Den 6-stelligen Code aus deiner Authenticator-App eingeben."}
+                </p>
+                <CodeFeld key={String(mitWiederherstellung)} wert={code} onAendern={setCode} wiederherstellung={mitWiederherstellung} />
+                <button
+                  type="submit"
+                  disabled={laden || !code.trim()}
+                  className="w-full bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                >
+                  {laden && <Loader2 size={16} className="animate-spin" />}
+                  Anmelden
+                </button>
+                {schritt.authenticatorAppAktiv && (
+                  <div className="flex justify-end text-sm">
+                    <button type="button" onClick={() => { setMitWiederherstellung(w => !w); setCode(""); setFehler(""); }}
+                      className="text-[rgb(var(--accent))] hover:underline">
+                      {mitWiederherstellung ? "Code aus der App" : "Handy nicht zur Hand?"}
+                    </button>
+                  </div>
+                )}
+              </form>
+            )}
+
+            {fehler && <Fehler text={fehler} />}
+            <button type="button" onClick={zurueck} className="text-sm text-gray-500 hover:underline">Zurück</button>
+          </div>
         )}
 
-        {schritt.art === "einrichten" && schritt.daten && (
+        {schritt.art === "einrichten-wahl" && (
           <div className="space-y-4">
             <Titel text="Zwei-Faktor-Anmeldung einrichten" />
             <p className="text-sm text-gray-600">
-              Für deine Rolle ist ein zweiter Faktor Pflicht. Das geht einmalig und dauert eine Minute.
+              Für deine Rolle ist ein zweiter Faktor Pflicht. Wähle, womit du dich künftig zusätzlich zum Passwort bestätigst.
             </p>
+            <button type="button" disabled={laden} onClick={authenticatorAppEinrichtenStarten}
+              className="w-full flex items-center justify-center gap-1.5 border border-gray-300 rounded-lg py-2.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-60">
+              <ShieldCheck size={15} /> Authenticator-App
+            </button>
+            <button type="button" disabled={laden} onClick={sicherheitsschluesselEinrichtenStarten}
+              className="w-full flex items-center justify-center gap-1.5 border border-gray-300 rounded-lg py-2.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-60">
+              <Fingerprint size={15} /> Sicherheitsschlüssel
+            </button>
+            {fehler && <Fehler text={fehler} />}
+            <button type="button" onClick={zurueck} className="text-sm text-gray-500 hover:underline">Abbrechen</button>
+          </div>
+        )}
+
+        {schritt.art === "einrichten-app" && (
+          <div className="space-y-4">
+            <Titel text="Authenticator-App einrichten" />
             <QrEinrichtung
               daten={schritt.daten}
               onBestaetigen={async c => {
@@ -143,7 +245,22 @@ export default function Login() {
                 setSchritt({ art: "codes", token: r.token, codes: r.wiederherstellungscodes });
               }}
             />
-            <button type="button" onClick={zurueck} className="text-sm text-gray-500 hover:underline">Abbrechen</button>
+            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken })}
+              className="text-sm text-gray-500 hover:underline">Zurück zur Auswahl</button>
+          </div>
+        )}
+
+        {schritt.art === "einrichten-schluessel" && (
+          <div className="space-y-4">
+            <Titel text="Sicherheitsschlüssel einrichten" />
+            <SicherheitsschluesselNameForm
+              onAbsenden={async name => {
+                const r = await api.auth.einrichtenSicherheitsschluesselAbschliessen(schritt.zwischenToken, schritt.antwort, name);
+                setSchritt({ art: "codes", token: r.token, codes: r.wiederherstellungscodes });
+              }}
+            />
+            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken })}
+              className="text-sm text-gray-500 hover:underline">Abbrechen</button>
           </div>
         )}
 
@@ -359,5 +476,44 @@ function Titel({ text }: { text: string }) {
     <h1 className="font-semibold text-gray-900 flex items-center gap-2">
       <ShieldCheck size={18} className="text-[rgb(var(--accent))]" /> {text}
     </h1>
+  );
+}
+
+/** Name für den gerade registrierten Sicherheitsschlüssel – letzter Schritt vor den Wiederherstellungscodes */
+function SicherheitsschluesselNameForm({ onAbsenden }: { onAbsenden: (name: string) => Promise<void> }) {
+  const [name, setName]     = useState("");
+  const [laden, setLaden]   = useState(false);
+  const [fehler, setFehler] = useState("");
+
+  async function absenden(e: FormEvent) {
+    e.preventDefault();
+    setFehler("");
+    setLaden(true);
+    try {
+      await onAbsenden(name.trim());
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Fehler");
+    } finally {
+      setLaden(false);
+    }
+  }
+
+  return (
+    <form onSubmit={absenden} className="space-y-4">
+      <p className="text-sm text-gray-600">Schlüssel erkannt. Wie soll er heißen (z. B. „Yubikey Büro“)?</p>
+      <input
+        value={name} onChange={e => setName(e.target.value)} required autoFocus maxLength={60}
+        placeholder="Name des Schlüssels"
+        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-[rgb(var(--accent))]"
+      />
+      {fehler && <Fehler text={fehler} />}
+      <button
+        type="submit"
+        disabled={laden || !name.trim()}
+        className="w-full bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+      >
+        {laden && <Loader2 size={16} className="animate-spin" />} Fertig
+      </button>
+    </form>
   );
 }

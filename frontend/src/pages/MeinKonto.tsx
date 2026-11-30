@@ -4,9 +4,10 @@
  */
 
 import { useEffect, useState, FormEvent, ReactNode } from "react";
-import { UserCircle, ShieldCheck, KeyRound, LogOut, Loader2, Pencil, X, History, Check, Bell } from "lucide-react";
+import { UserCircle, ShieldCheck, KeyRound, LogOut, Loader2, Pencil, X, History, Check, Bell, Fingerprint, Trash2, Plus } from "lucide-react";
+import { startRegistration, type RegistrationResponseJSON } from "@simplewebauthn/browser";
 import {
-  api, Anmeldung, MeinKonto as Konto, ROLLE_LABEL, ZweiFaktorEinrichtung, formatDatum,
+  api, Anmeldung, MeinKonto as Konto, ROLLE_LABEL, Sicherheitsschluessel, ZweiFaktorEinrichtung, formatDatum,
   BenachrichtigungEinstellungen, BenachrichtigungStufe,
 } from "../lib/api";
 import PasswortAendernModal from "../components/PasswortAendernModal";
@@ -115,11 +116,11 @@ export default function MeinKonto() {
             <span className="text-gray-500">Z. B. wenn du dich an einem fremden Rechner nicht abgemeldet hast.</span>
           </Zeile>
           <Zeile
-            label="Zwei-Faktor-Anmeldung"
+            label="Authenticator-App"
             aktion={zf.modus === "aus" ? null : zf.aktiv ? (
               <div className="flex gap-2 flex-wrap justify-end">
                 <button onClick={() => setDialog("codes")} className={knopf}>Neue Wiederherstellungscodes</button>
-                {!zf.pflicht && <button onClick={() => setDialog("2fa-aus")} className={knopf}>Abschalten</button>}
+                {(!zf.pflicht || zf.sicherheitsschluesselVorhanden) && <button onClick={() => setDialog("2fa-aus")} className={knopf}>Abschalten</button>}
               </div>
             ) : (
               <button onClick={() => setDialog("2fa-ein")} className={hauptKnopf}><ShieldCheck size={14} /> Einrichten</button>
@@ -137,11 +138,14 @@ export default function MeinKonto() {
               </>
             ) : (
               <span className="text-gray-500">
-                Nicht eingerichtet.{zf.pflicht && " Für deine Rolle Pflicht – wird bei der nächsten Anmeldung verlangt."}
-                <span className="block text-xs text-gray-400">Zusätzlich zum Passwort ein Code aus einer Authenticator-App.</span>
+                Nicht eingerichtet.
+                {zf.pflicht && !zf.sicherheitsschluesselVorhanden && " Für deine Rolle Pflicht – wird bei der nächsten Anmeldung verlangt."}
+                {zf.pflicht && zf.sicherheitsschluesselVorhanden && " Für deine Rolle Pflicht – dein Sicherheitsschlüssel erfüllt das schon."}
+                <span className="block text-xs text-gray-400">Zusätzlich zum Passwort ein Code aus einer Authenticator-App – Alternative: Sicherheitsschlüssel unten.</span>
               </span>
             )}
           </Zeile>
+          {zf.modus !== "aus" && <SicherheitsschluesselZeile onFehler={setFehler} onGeaendert={laden} />}
         </dl>
       </Karte>
 
@@ -188,7 +192,13 @@ export default function MeinKonto() {
         />
       )}
       {dialog === "2fa-ein" && <ZweiFaktorEinrichtenDialog onSchliessen={() => { setDialog(null); laden(); }} />}
-      {dialog === "2fa-aus" && <ZweiFaktorAbschaltenDialog onSchliessen={() => setDialog(null)} onFertig={() => { setDialog(null); laden(); meldung("Zwei-Faktor-Anmeldung abgeschaltet."); }} />}
+      {dialog === "2fa-aus" && (
+        <ZweiFaktorAbschaltenDialog
+          hatSchluessel={zf.sicherheitsschluesselVorhanden}
+          onSchliessen={() => setDialog(null)}
+          onFertig={() => { setDialog(null); laden(); meldung("Authenticator-App abgeschaltet."); }}
+        />
+      )}
       {dialog === "codes" && <NeueCodesDialog onSchliessen={() => { setDialog(null); laden(); }} />}
     </div>
   );
@@ -410,7 +420,7 @@ function ZweiFaktorEinrichtenDialog({ onSchliessen }: { onSchliessen: () => void
   const [codes, setCodes] = useState<string[] | null>(null);
 
   return (
-    <Dialog titel="Zwei-Faktor-Anmeldung einrichten" onSchliessen={onSchliessen}>
+    <Dialog titel="Authenticator-App einrichten" onSchliessen={onSchliessen}>
       {codes ? (
         <Wiederherstellungscodes codes={codes} onFertig={onSchliessen} fertigText="Fertig" />
       ) : daten ? (
@@ -427,12 +437,16 @@ function ZweiFaktorEinrichtenDialog({ onSchliessen }: { onSchliessen: () => void
   );
 }
 
-function ZweiFaktorAbschaltenDialog({ onSchliessen, onFertig }: { onSchliessen: () => void; onFertig: () => void }) {
+function ZweiFaktorAbschaltenDialog({ hatSchluessel, onSchliessen, onFertig }: {
+  hatSchluessel: boolean; onSchliessen: () => void; onFertig: () => void;
+}) {
   return (
-    <Dialog titel="Zwei-Faktor-Anmeldung abschalten" onSchliessen={onSchliessen}>
+    <Dialog titel="Authenticator-App abschalten" onSchliessen={onSchliessen}>
       <MitPasswort knopfText="Abschalten" gefaehrlich onAbsenden={async pw => { await api.konto.zweiFaktorAbschalten(pw); onFertig(); }}>
         <p className="text-sm text-gray-600">
-          Danach reicht wieder das Passwort. Die Wiederherstellungscodes werden ungültig.
+          {hatSchluessel
+            ? "Danach reicht zum Anmelden dein Sicherheitsschlüssel. Die Wiederherstellungscodes bleiben gültig."
+            : "Danach reicht wieder das Passwort. Die Wiederherstellungscodes werden ungültig."}
         </p>
       </MitPasswort>
     </Dialog>
@@ -475,6 +489,123 @@ function NeueCodesDialog({ onSchliessen }: { onSchliessen: () => void }) {
             {laden && <Loader2 size={16} className="animate-spin" />} Neue Codes erzeugen
           </button>
         </form>
+      )}
+    </Dialog>
+  );
+}
+
+// ── Sicherheitsschlüssel (WebAuthn/FIDO2) – zusätzlich zur Authenticator-App ──
+
+function SicherheitsschluesselZeile({ onFehler, onGeaendert }: { onFehler: (msg: string) => void; onGeaendert: () => void }) {
+  const [liste, setListe]           = useState<Sicherheitsschluessel[] | null>(null);
+  const [hinzufuegenOffen, setHinzufuegenOffen] = useState(false);
+
+  function laden() {
+    api.konto.sicherheitsschluessel.liste().then(setListe).catch(e => onFehler(e instanceof Error ? e.message : "Fehler"));
+  }
+  useEffect(laden, []);
+
+  async function entfernen(s: Sicherheitsschluessel) {
+    if (!confirm(`„${s.name}“ entfernen? Danach funktioniert dieser Sicherheitsschlüssel nicht mehr zum Anmelden.`)) return;
+    try {
+      await api.konto.sicherheitsschluessel.loeschen(s.id);
+      laden();
+      onGeaendert();
+    } catch (e) {
+      onFehler(e instanceof Error ? e.message : "Fehler");
+    }
+  }
+
+  return (
+    <>
+      <Zeile
+        label="Sicherheitsschlüssel"
+        aktion={<button onClick={() => setHinzufuegenOffen(true)} className={knopf}><Plus size={13} /> Hinzufügen</button>}
+      >
+        {!liste ? (
+          <span className="text-gray-500 inline-flex items-center gap-1"><Loader2 size={13} className="animate-spin" /> Laden…</span>
+        ) : liste.length === 0 ? (
+          <span className="text-gray-500">Kein Hardware-Dongle registriert – Alternative zur Authenticator-App, geht auch ohne sie.</span>
+        ) : (
+          <ul className="space-y-1.5">
+            {liste.map(s => (
+              <li key={s.id} className="flex items-center gap-2">
+                <Fingerprint size={13} className="text-gray-400 shrink-0" />
+                <span className="text-gray-800">{s.name}</span>
+                <span className="text-xs text-gray-400">
+                  {s.zuletztGenutztAm ? `zuletzt genutzt ${zeitpunkt(s.zuletztGenutztAm)}` : "noch nie genutzt"}
+                </span>
+                <button onClick={() => entfernen(s)} title="Entfernen" className="text-gray-400 hover:text-red-600">
+                  <Trash2 size={13} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Zeile>
+      {hinzufuegenOffen && (
+        <SicherheitsschluesselHinzufuegenDialog
+          onSchliessen={() => setHinzufuegenOffen(false)}
+          onFertig={() => { setHinzufuegenOffen(false); laden(); onGeaendert(); }}
+        />
+      )}
+    </>
+  );
+}
+
+function SicherheitsschluesselHinzufuegenDialog({ onSchliessen, onFertig }: { onSchliessen: () => void; onFertig: () => void }) {
+  const [antwort, setAntwort] = useState<RegistrationResponseJSON | null>(null);
+  const [codes, setCodes]     = useState<string[] | null>(null);
+  const [name, setName]       = useState("");
+  const [laden, setLaden]     = useState(false);
+  const [fehler, setFehler]   = useState("");
+
+  async function nameAbsenden(e: FormEvent) {
+    e.preventDefault();
+    if (!antwort) return;
+    setFehler("");
+    setLaden(true);
+    try {
+      const r = await api.konto.sicherheitsschluessel.registrierenAbschliessen(antwort, name.trim());
+      // Erster Faktor überhaupt: statt zu schließen erst die Wiederherstellungscodes zeigen
+      if (r.wiederherstellungscodes) setCodes(r.wiederherstellungscodes);
+      else onFertig();
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Fehler");
+    } finally {
+      setLaden(false);
+    }
+  }
+
+  return (
+    <Dialog titel="Sicherheitsschlüssel hinzufügen" onSchliessen={onSchliessen}>
+      {codes ? (
+        <Wiederherstellungscodes codes={codes} onFertig={onFertig} fertigText="Fertig" />
+      ) : antwort ? (
+        <form onSubmit={nameAbsenden} className="space-y-4">
+          <p className="text-sm text-gray-600">Schlüssel erkannt. Wie soll er heißen (z. B. „Yubikey Büro“)?</p>
+          <input
+            value={name} onChange={e => setName(e.target.value)} required autoFocus maxLength={60}
+            placeholder="Name des Schlüssels" className={eingabeKlasse}
+          />
+          {fehler && <Fehler text={fehler} />}
+          <button type="submit" disabled={laden || !name.trim()}
+            className="w-full bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white font-medium py-2 rounded-lg flex items-center justify-center gap-2">
+            {laden && <Loader2 size={16} className="animate-spin" />} Hinzufügen
+          </button>
+        </form>
+      ) : (
+        <MitPasswort
+          knopfText="Weiter"
+          onAbsenden={async pw => {
+            const optionen = await api.konto.sicherheitsschluessel.registrierenStart(pw);
+            setAntwort(await startRegistration({ optionsJSON: optionen }));
+          }}
+        >
+          <p className="text-sm text-gray-600">
+            Danach den Dongle anschließen oder antippen, wenn der Browser danach fragt.
+          </p>
+        </MitPasswort>
       )}
     </Dialog>
   );
