@@ -509,9 +509,11 @@ def build():
         "tipp", "Passwort vergessen?")
     pdf.body(
         "Ist die Zwei-Faktor-Anmeldung eingeschaltet (Kapitel 9.7) und für Ihr Konto eingerichtet, fragt "
-        "BR-DMS nach dem Passwort zusätzlich nach dem 6-stelligen Code aus Ihrer Authenticator-App. Ohne "
-        "Handy hilft einer der Wiederherstellungscodes („Handy nicht zur Hand?“). Ist sie für Ihre Rolle "
-        "Pflicht und noch nicht eingerichtet, führt die Anmeldung einmalig durch die Einrichtung."
+        "BR-DMS nach dem Passwort zusätzlich nach dem zweiten Faktor: dem 6-stelligen Code aus Ihrer "
+        "Authenticator-App oder, wenn eingerichtet, per Knopfdruck mit dem Sicherheitsschlüssel. Ohne Handy "
+        "hilft einer der Wiederherstellungscodes („Handy nicht zur Hand?“). Ist sie für Ihre Rolle Pflicht "
+        "und noch nicht eingerichtet, führt die Anmeldung einmalig durch die Einrichtung – mit der Wahl "
+        "zwischen Authenticator-App und Sicherheitsschlüssel."
     )
 
     pdf.h3("Mein Konto")
@@ -524,8 +526,11 @@ def build():
         "Sie direkt; die Anmelde-E-Mail nur mit Ihrem Passwort, und die alte Adresse bekommt einen Hinweis",
         "Passwort ändern – alle anderen Sitzungen enden dabei",
         "Überall sonst abmelden – etwa wenn Sie an einem fremden Rechner angemeldet geblieben sind",
-        "Zwei-Faktor-Anmeldung – einrichten, neue Wiederherstellungscodes erzeugen oder abschalten "
-        "(nicht, wenn sie für Ihre Rolle Pflicht ist)",
+        "Authenticator-App – einrichten, neue Wiederherstellungscodes erzeugen oder abschalten "
+        "(nicht, wenn sie für Ihre Rolle Pflicht ist und kein Sicherheitsschlüssel hinterlegt ist)",
+        "Sicherheitsschlüssel – beliebig viele FIDO2/WebAuthn-Dongles (z. B. YubiKey) hinzufügen oder "
+        "entfernen; gleichrangige, unabhängige Alternative zur Authenticator-App, auch beide zugleich "
+        "möglich. Wiederherstellungscodes entstehen beim jeweils ersten eingerichteten Faktor",
         "Letzte Anmeldungen – Zeitpunkt, Browser und IP-Adresse; eine fremde Anmeldung fällt so auf",
         "Benachrichtigungen – Für jede Art von Ereignis stellen Sie „Aus“, „Nur im System“ oder „Mit E-Mail“ ein (Kapitel 5.3)",
     ])
@@ -1560,6 +1565,9 @@ def build():
         "oder über die Schulter schaut, wenn man gerade in ein anderes Fenster gewechselt ist."
     )
     pdf.bild("sichtschutz", "Sichtschutz: Liste nach einem Fensterwechsel verdeckt", hoehe_anteil=0.9)
+    pdf.hinweis(
+        "Vorsitz, Stellvertretung oder Admin können die Gehaltstabelle zusätzlich auf Personen mit aktivem "
+        "zweiten Faktor beschränken (Kapitel 9.7).", "info")
     pdf.body(
         "Der Reiter Statistik zeigt Kennzahlen (Mitarbeiter mit Gehaltseintrag, Zahl je Beschäftigungsart, "
         "AT-Fälle mit Durchschnittsgehalt) und Kreuztabellen: Gruppe × Stufe, Gruppe × Zeitmodell, "
@@ -1729,7 +1737,13 @@ def build():
         "Passwort zurücksetzen – Durch Vorsitz oder Admin, alternativ per E-Mail-Link durch die Person selbst",
         "Adresse für Einladungen – Zweitadresse unter der E-Mail (z. B. br-name@…); leer = Hauptadresse. Angemeldet wird immer mit der Hauptadresse. Beide Adressen kann jede Person auch selbst unter „Mein Konto“ ändern",
         "Protokollführung – Der Haken erlaubt der Person, Sitzungen zu protokollieren; sie wird bei neuen Sitzungen vorbelegt (Kapitel 4.3). Setzen können ihn Vorsitz und Stellvertretung",
-        "Zwei-Faktor-Anmeldung – Ein Schild neben „Aktiv“ zeigt, wer sie eingerichtet hat (nur für Vorsitz, Stellvertretung und Admin sichtbar). „2FA reset“ entfernt sie, z. B. bei verlorenem Handy; die Person wird abgemeldet und meldet sich danach mit dem Passwort an",
+        "Zweiter Faktor – Ein Schild zeigt eine eingerichtete Authenticator-App, ein Fingerabdruck-Symbol "
+        "mindestens einen registrierten Sicherheitsschlüssel (beides nur für Vorsitz, Stellvertretung und "
+        "Admin sichtbar). „Schlüssel“ öffnet die Liste der Sicherheitsschlüssel einer Person zum Einsehen "
+        "oder einzelnen Entfernen (z. B. ein Dongle verloren) – ein neuer Schlüssel lässt sich nur von der "
+        "Person selbst unter „Mein Konto“ registrieren. „2FA reset“ entfernt beides komplett (Authenticator-App "
+        "und alle Sicherheitsschlüssel), z. B. wenn Handy und Schlüssel verloren sind; die Person wird "
+        "abgemeldet und meldet sich danach mit dem Passwort an",
     ])
 
     pdf.h2("9.2  Zugriff des Admins auf Inhalte")
@@ -1890,12 +1904,28 @@ def build():
     ])
     pdf.bild("einstellungen-zwei-faktor", "Zwei-Faktor-Anmeldung: aus, an und Pflicht je Rolle", hoehe_anteil=0.5)
     pdf.body(
-        "„Aus“ heißt wirklich aus: Niemand wird nach einem Code gefragt, auch wer ihn schon eingerichtet hat – "
-        "eine Installation ohne Diensthandys merkt von der Funktion nichts. Bei „An“ kann jede Person sie "
-        "unter „Mein Konto“ einrichten; für die angehakten Rollen ist sie Pflicht und wird bei der nächsten "
-        "Anmeldung verlangt. Unterstützt wird jede Authenticator-App nach dem TOTP-Standard (z. B. Microsoft "
-        "oder Google Authenticator, FreeOTP); BR-DMS braucht dafür keine Verbindung ins Internet."
+        "„Aus“ heißt wirklich aus: Niemand wird nach einem zweiten Faktor gefragt, auch wer schon einen "
+        "eingerichtet hat – eine Installation ohne Diensthandys merkt von der Funktion nichts. Bei „An“ kann "
+        "jede Person unter „Mein Konto“ zwischen Authenticator-App und Sicherheitsschlüssel wählen, auch "
+        "beides zugleich; für die angehakten Rollen ist einer der beiden Pflicht und wird bei der nächsten "
+        "Anmeldung verlangt – wer kein privates Handy dafür nutzen will, kommt dort auch mit einem "
+        "Hardware-Sicherheitsschlüssel allein durch. Unterstützt wird jede Authenticator-App nach dem "
+        "TOTP-Standard (z. B. Microsoft oder Google Authenticator, FreeOTP) und jeder FIDO2/WebAuthn-"
+        "Sicherheitsschlüssel (z. B. YubiKey); BR-DMS braucht dafür keine Verbindung ins Internet."
     )
+
+    pdf.h3("Gehaltstabelle nur mit zweitem Faktor")
+    pdf.body(
+        "Unabhängig von der Zwei-Faktor-Pflicht oben lässt sich die Gehaltstabelle (Kapitel 7.2) zusätzlich "
+        "abriegeln: Ist die Einstellung an, sehen nur Personen mit aktiver Authenticator-App oder "
+        "Sicherheitsschlüssel die Eingruppierungs-Historie und den Abteilungsvergleich; wer keinen zweiten "
+        "Faktor eingerichtet hat, bekommt dort stattdessen einen Hinweis mit Link zu „Mein Konto“. "
+        "Anhörungen, Zeitmodell und Überstunden betreffen den laufenden Fallbetrieb und bleiben bewusst frei "
+        "zugänglich. Die Einstellung setzen auch Vorsitz und Stellvertretung, nicht nur der Admin – Anstoß "
+        "war eine Empfehlung des Datenschutzbeauftragten, die sensibleren aggregierten Personaldaten "
+        "zusätzlich zu schützen."
+    )
+
     pdf.h3("Gefahrenzone – Eingruppierung")
     pdf.body(
         "Nur für den Admin. „Nur Gehaltsstufen-Einträge löschen“ entfernt alle Gehaltsstufen, Mitarbeiter und "
@@ -2141,7 +2171,8 @@ def build():
     ])
     pdf.hinweis(
         "Zwei-Faktor-Anmeldung mindestens für Vorsitz, Stellvertretung und Admin – diese Konten sehen alles "
-        "Vertrauliche. Voraussetzung ist ein Diensthandy mit Authenticator-App (Kapitel 9.7).",
+        "Vertrauliche. Voraussetzung ist ein Diensthandy mit Authenticator-App oder ein Sicherheitsschlüssel "
+        "(Kapitel 9.7).",
         "tipp", "Empfehlung")
 
     pdf.h2("11.3  Den Server (NAS) absichern")
