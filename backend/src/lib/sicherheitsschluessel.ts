@@ -66,6 +66,9 @@ export async function registrierungAbschliessen(benutzerId: string, antwort: Reg
       expectedChallenge: b.webauthnChallenge,
       expectedOrigin: origin,
       expectedRPID: rpId,
+      // Wie beim Login (siehe loginAbschliessen): Passwort ist bereits geprüft, der
+      // Schlüssel zählt hier nur als Besitzfaktor, keine PIN/Biometrie nötig.
+      requireUserVerification: false,
     });
   } catch {
     return null;

@@ -170,6 +170,7 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
             <Loader2 className="animate-spin mr-2" size={18} /> Laden…
           </div>
         ) : (
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50 text-left text-xs text-gray-500 uppercase tracking-wide">
@@ -331,6 +332,7 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
