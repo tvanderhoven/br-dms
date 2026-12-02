@@ -187,8 +187,10 @@ export async function starteWatchFolder(): Promise<void> {
 
   try {
     const watcher = chokidarWatch(WATCH_PATH, {
-      usePolling:       true,
-      interval:         3000,
+      // Docker-Bind-Mount: natives fs.watch (inotify) bekommt Änderungen am Host-Verzeichnis
+      // oft nicht zuverlässig mit, daher bewusst Polling statt "backend: auto".
+      backend:          "polling",
+      pollingInterval:  3000,
       awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 500 },
       ignoreInitial:    false, // Dateien die beim Start im Ordner liegen werden verarbeitet
       depth:            1,
