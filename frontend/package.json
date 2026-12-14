@@ -1,6 +1,6 @@
 {
   "name": "brdms-frontend",
-  "version": "1.10.14",
+  "version": "1.10.15",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Tim van der Hoven <support@br-dms.de>",
@@ -13,18 +13,18 @@
     "build:demo": "tsc && vite build --mode demo --outDir dist-demo"
   },
   "dependencies": {
-    "@simplewebauthn/browser": "^14.0.0",
-    "@tiptap/core": "3.35.1",
-    "@tiptap/extension-highlight": "3.35.1",
-    "@tiptap/extension-link": "3.35.1",
-    "@tiptap/extension-placeholder": "3.35.1",
-    "@tiptap/extension-text-align": "3.35.1",
-    "@tiptap/extension-underline": "3.35.1",
-    "@tiptap/extensions": "3.35.1",
-    "@tiptap/pm": "3.35.1",
-    "@tiptap/react": "3.35.1",
-    "@tiptap/starter-kit": "3.35.1",
-    "lucide-react": "^1.83.0",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/extension-highlight": "3.35.2",
+    "@tiptap/extension-link": "3.35.2",
+    "@tiptap/extension-placeholder": "3.35.2",
+    "@tiptap/extension-text-align": "3.35.2",
+    "@tiptap/extension-underline": "3.35.2",
+    "@tiptap/extensions": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/react": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
+    "lucide-react": "^1.90.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"
@@ -36,6 +36,6 @@
     "@vitejs/plugin-react": "^6.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.2"
   }
 }
