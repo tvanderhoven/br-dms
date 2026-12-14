@@ -18,6 +18,8 @@
  * PUT  /api/einstellungen/audit-loeschfrist – festlegen (VORSITZ; 0 = nie automatisch)
  * GET  /api/einstellungen/gehaltstabelle-zweiter-faktor – Gehaltstabelle nur mit zweitem Faktor?
  * PUT  /api/einstellungen/gehaltstabelle-zweiter-faktor – festlegen (VORSITZ, auch ADMIN per Rang)
+ * GET  /api/einstellungen/radius – RADIUS-Server für den dritten Zweit-Faktor (ohne Secret)
+ * PUT  /api/einstellungen/radius – festlegen (nur ADMIN)
  */
 
 import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
@@ -38,6 +40,7 @@ import { AUDIT_LOESCHFRIST_JAHRE, AUDIT_LOESCHFRIST_STANDARD } from "../lib/audi
 import { EINLADUNG_DETAIL, einladungDetailStandard, istEinladungDetail } from "../lib/einladungDetail.js";
 import { ermittleBackupSaetze } from "../lib/backups.js";
 import { zweiFaktorRichtlinie, ZWEI_FAKTOR_MODUS, ZWEI_FAKTOR_PFLICHT } from "../lib/zweiFaktor.js";
+import { radiusKonfiguration, radiusSecretVerschluesseln, RADIUS_AKTIV, RADIUS_HOST, RADIUS_PORT, RADIUS_SECRET } from "../lib/radiusZweiFaktor.js";
 import { gehaltstabelleBrauchtZweitenFaktor, GEHALTSTABELLE_ZWEITER_FAKTOR } from "../lib/gehaltstabelleZugriff.js";
 import { BackupWorker } from "../workers/backup.worker.js";
 import { updateHinweis, installierteVersion } from "../lib/updateCheck.js";
@@ -399,6 +402,48 @@ export async function einstellungenRouten(app: FastifyInstance): Promise<void> {
         data: { benutzerId: request.benutzer.sub, aktion: AuditAktion.EINSTELLUNG_GEAENDERT, ip: request.ip, details: { zweiFaktor: { modus, pflichtRollen } } },
       });
       return reply.send(await zweiFaktorRichtlinie());
+    }
+  );
+
+  // ── RADIUS als dritter Zweit-Faktor (Firmen-Token, siehe lib/radiusZweiFaktor.ts) ──
+  // Lesen alle (Login-Hinweise, „Mein Konto“), ändern nur ADMIN – wie bei /zwei-faktor.
+  // Das Secret kommt nie zurück, nur ob eins hinterlegt ist.
+  app.get(
+    "/radius",
+    { preHandler: [authenticate] },
+    async (_request, reply) => reply.send(await radiusKonfiguration())
+  );
+
+  app.put<{ Body: { aktiv: boolean; host: string; port: number; secret?: string } }>(
+    "/radius",
+    {
+      preValidation: [authenticate, erfordert(Role.ADMIN)],
+      schema: {
+        body: {
+          type: "object", required: ["aktiv", "host", "port"],
+          properties: {
+            aktiv:  { type: "boolean" },
+            host:   { type: "string", maxLength: 255 },
+            port:   { type: "integer", minimum: 1, maximum: 65535 },
+            secret: { type: "string", maxLength: 255 }, // fehlt = bestehendes Secret behalten
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { aktiv, host, port, secret } = request.body;
+      const host_ = host.trim();
+      if (aktiv && !host_) return reply.status(400).send({ fehler: "Ohne Serveradresse kann RADIUS nicht eingeschaltet werden" });
+
+      const eintraege: [string, string][] = [[RADIUS_AKTIV, aktiv ? "ja" : "nein"], [RADIUS_HOST, host_], [RADIUS_PORT, String(port)]];
+      if (secret?.trim()) eintraege.push([RADIUS_SECRET, radiusSecretVerschluesseln(secret.trim())]);
+      for (const [schluessel, wert] of eintraege) {
+        await prisma.systemEinstellung.upsert({ where: { schluessel }, update: { wert }, create: { schluessel, wert } });
+      }
+      await prisma.auditLog.create({
+        data: { benutzerId: request.benutzer.sub, aktion: AuditAktion.EINSTELLUNG_GEAENDERT, ip: request.ip, details: { radius: { aktiv, host: host_, port, secretGeaendert: !!secret?.trim() } } },
+      });
+      return reply.send(await radiusKonfiguration());
     }
   );
 

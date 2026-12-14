@@ -1,5 +1,5 @@
 import { useEffect, useState, FormEvent } from "react";
-import { UserPlus, KeyRound, Power, Trash2, Loader2, X, Shield, Users, Info, ShieldCheck, ShieldOff, FileCheck, Upload, Fingerprint } from "lucide-react";
+import { UserPlus, KeyRound, Power, Trash2, Loader2, X, Shield, Users, Info, ShieldCheck, ShieldOff, FileCheck, Upload, Fingerprint, Router } from "lucide-react";
 import { api, Benutzer, Rolle, Geschlecht, Sicherheitsschluessel } from "../lib/api";
 
 const GESCHLECHT_LABEL: Record<Geschlecht, string> = {
@@ -260,6 +260,11 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
                         <Fingerprint size={14} />
                       </span>
                     )}
+                    {b.radiusAktiv && (
+                      <span title="WatchGuard-/RADIUS-Token aktiviert" className="ml-1 inline-flex items-center text-green-700 align-middle">
+                        <Router size={14} />
+                      </span>
+                    )}
                   </td>
 
                   <td className="px-4 py-3 text-xs text-gray-500">
@@ -279,10 +284,10 @@ export default function BenutzerVerwaltung({ eingebettet = false }: { eingebette
                         PW reset
                       </button>}
 
-                      {!ohneInhalt && (b.zweiFaktorAktiv || !!b.sicherheitsschluesselAnzahl) && b.id !== meinId && (
+                      {!ohneInhalt && (b.zweiFaktorAktiv || !!b.sicherheitsschluesselAnzahl || b.radiusAktiv) && b.id !== meinId && (
                         <button
                           onClick={() => zweiFaktorZuruecksetzen(b)}
-                          title="Zweiten Faktor komplett entfernen (App und Schlüssel, z. B. beides verloren) – die Person meldet sich danach nur mit Passwort an"
+                          title="Zweiten Faktor komplett entfernen (App, Schlüssel und RADIUS-Token) – die Person meldet sich danach nur mit Passwort an"
                           className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-sm transition-colors"
                         >
                           <ShieldOff size={13} />

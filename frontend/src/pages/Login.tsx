@@ -1,6 +1,6 @@
 import { useEffect, useState, FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, ShieldCheck, Fingerprint } from "lucide-react";
+import { Loader2, ShieldCheck, Fingerprint, KeyRound } from "lucide-react";
 import { startAuthentication, startRegistration, type RegistrationResponseJSON } from "@simplewebauthn/browser";
 import { api, ZweiFaktorEinrichtung } from "../lib/api";
 import BrDmsLogo from "../components/BrDmsLogo";
@@ -21,13 +21,18 @@ function sicheresZiel(next: string | null): string {
   }
 }
 
+// Welche Art von Code gerade abgefragt wird – Authenticator-App, RADIUS-Firmen-Token
+// (z. B. WatchGuard AuthPoint) oder ein Wiederherstellungscode als Rückfall für alle beide
+type Eingabe = "app" | "radius" | "wiederherstellung";
+
 // Schritte nach dem Passwort, wenn die Zwei-Faktor-Anmeldung greift
 type Schritt =
   | { art: "passwort" }
-  | { art: "code"; zwischenToken: string; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean }
-  | { art: "einrichten-wahl"; zwischenToken: string }
-  | { art: "einrichten-app"; zwischenToken: string; daten: ZweiFaktorEinrichtung }
-  | { art: "einrichten-schluessel"; zwischenToken: string; antwort: RegistrationResponseJSON }
+  | { art: "code"; zwischenToken: string; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean; radiusAktiv: boolean }
+  | { art: "einrichten-wahl"; zwischenToken: string; radiusVerfuegbar: boolean }
+  | { art: "einrichten-app"; zwischenToken: string; daten: ZweiFaktorEinrichtung; radiusVerfuegbar: boolean }
+  | { art: "einrichten-schluessel"; zwischenToken: string; antwort: RegistrationResponseJSON; radiusVerfuegbar: boolean }
+  | { art: "einrichten-radius"; zwischenToken: string; radiusVerfuegbar: boolean }
   | { art: "codes"; token: string; codes: string[] };
 
 const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
@@ -45,8 +50,8 @@ export default function Login() {
   const [laden, setLaden]       = useState(false);
   const [schritt, setSchritt]   = useState<Schritt>({ art: "passwort" });
   const [code, setCode]         = useState("");
-  const [mitWiederherstellung, setMitWiederherstellung] = useState(false);
-  const [codeFormOffen, setCodeFormOffen] = useState(true);
+  // null = nur der Sicherheitsschlüssel-Button (noch kein Code-Formular offen)
+  const [eingabeArt, setEingabeArt] = useState<Eingabe | null>(null);
   const [variante, setVariante] = useState<DemoVariante>(() => DEMO_MODE ? demoVariante() : "angelehnt");
 
   function fertig(token: string) {
@@ -62,14 +67,15 @@ export default function Login() {
     try {
       const antwort = await api.auth.login(email, passwort, eingeloggtBleiben);
       if (antwort.zweiterFaktor) {
-        setCodeFormOffen(antwort.authenticatorAppAktiv);
-        setMitWiederherstellung(!antwort.authenticatorAppAktiv);
+        // App geht vor, sonst RADIUS (beides braucht keine Geste) – sonst nur der Schlüssel-Button
+        setEingabeArt(antwort.authenticatorAppAktiv ? "app" : antwort.radiusAktiv ? "radius" : null);
         setSchritt({
           art: "code", zwischenToken: antwort.zwischenToken,
-          sicherheitsschluesselVerfuegbar: antwort.sicherheitsschluesselVerfuegbar, authenticatorAppAktiv: antwort.authenticatorAppAktiv,
+          sicherheitsschluesselVerfuegbar: antwort.sicherheitsschluesselVerfuegbar,
+          authenticatorAppAktiv: antwort.authenticatorAppAktiv, radiusAktiv: antwort.radiusAktiv,
         });
       } else if (antwort.einrichtungNoetig) {
-        setSchritt({ art: "einrichten-wahl", zwischenToken: antwort.zwischenToken });
+        setSchritt({ art: "einrichten-wahl", zwischenToken: antwort.zwischenToken, radiusVerfuegbar: antwort.radiusVerfuegbar });
       } else {
         fertig(antwort.token);
       }
@@ -86,7 +92,11 @@ export default function Login() {
     setFehler("");
     setLaden(true);
     try {
-      const { token, restCodes } = await api.auth.zweiterFaktor(schritt.zwischenToken, code);
+      // App-Code und Wiederherstellungscode laufen über denselben Endpunkt (der unterscheidet
+      // selbst); RADIUS hat einen eigenen, weil er live beim Firmen-Server nachfragt.
+      const { token, restCodes } = eingabeArt === "radius"
+        ? await api.auth.radius(schritt.zwischenToken, code)
+        : await api.auth.zweiterFaktor(schritt.zwischenToken, code);
       if (restCodes !== undefined && restCodes <= 3) {
         alert(`Noch ${restCodes} Wiederherstellungscode(s) übrig. Unter „Mein Konto“ kannst du neue erzeugen.`);
       }
@@ -126,7 +136,7 @@ export default function Login() {
     try {
       const optionen = await api.auth.einrichtenSicherheitsschluesselStart(schritt.zwischenToken);
       const antwort = await startRegistration({ optionsJSON: optionen });
-      setSchritt({ art: "einrichten-schluessel", zwischenToken: schritt.zwischenToken, antwort });
+      setSchritt({ art: "einrichten-schluessel", zwischenToken: schritt.zwischenToken, antwort, radiusVerfuegbar: schritt.radiusVerfuegbar });
     } catch (err) {
       setFehler(err instanceof Error ? err.message : "Fehler");
     } finally {
@@ -140,7 +150,7 @@ export default function Login() {
     setLaden(true);
     try {
       const daten = await api.auth.einrichtenStart(schritt.zwischenToken);
-      setSchritt({ art: "einrichten-app", zwischenToken: schritt.zwischenToken, daten });
+      setSchritt({ art: "einrichten-app", zwischenToken: schritt.zwischenToken, daten, radiusVerfuegbar: schritt.radiusVerfuegbar });
     } catch (err) {
       setFehler(err instanceof Error ? err.message : "Fehler");
     } finally {
@@ -152,8 +162,7 @@ export default function Login() {
     setSchritt({ art: "passwort" });
     setCode("");
     setPasswort("");
-    setMitWiederherstellung(false);
-    setCodeFormOffen(true);
+    setEingabeArt(null);
   }
 
   if (schritt.art !== "passwort") {
@@ -169,7 +178,7 @@ export default function Login() {
                 disabled={laden}
                 onClick={mitSicherheitsschluesselAnmelden}
                 className={`w-full flex items-center justify-center gap-1.5 disabled:opacity-60 font-medium py-2 rounded-lg transition-colors ${
-                  schritt.authenticatorAppAktiv
+                  eingabeArt !== null
                     ? "border border-gray-300 text-sm text-gray-700 hover:bg-gray-50"
                     : "bg-[rgb(var(--accent))] hover:brightness-90 text-white"
                 }`}
@@ -178,20 +187,23 @@ export default function Login() {
               </button>
             )}
 
-            {schritt.sicherheitsschluesselVerfuegbar && !codeFormOffen && (
-              <button type="button" onClick={() => setCodeFormOffen(true)} className="w-full text-sm text-gray-500 hover:underline">
-                {schritt.authenticatorAppAktiv ? "Stattdessen Code eingeben" : "Stattdessen Wiederherstellungscode eingeben"}
+            {schritt.sicherheitsschluesselVerfuegbar && eingabeArt === null && (
+              <button type="button" onClick={() => setEingabeArt("wiederherstellung")} className="w-full text-sm text-gray-500 hover:underline">
+                Stattdessen Wiederherstellungscode eingeben
               </button>
             )}
 
-            {codeFormOffen && (
+            {eingabeArt !== null && (
               <form onSubmit={codeSenden} className="space-y-4">
                 <p className="text-sm text-gray-600">
-                  {mitWiederherstellung
+                  {eingabeArt === "wiederherstellung"
                     ? "Einen deiner Wiederherstellungscodes eingeben – er ist danach verbraucht."
+                    : eingabeArt === "radius"
+                    ? "Den Code von deinem WatchGuard-/RADIUS-Token eingeben."
                     : "Den 6-stelligen Code aus deiner Authenticator-App eingeben."}
                 </p>
-                <CodeFeld key={String(mitWiederherstellung)} wert={code} onAendern={setCode} wiederherstellung={mitWiederherstellung} />
+                <CodeFeld key={eingabeArt} wert={code} onAendern={setCode}
+                  wiederherstellung={eingabeArt === "wiederherstellung"} radius={eingabeArt === "radius"} />
                 <button
                   type="submit"
                   disabled={laden || !code.trim()}
@@ -200,12 +212,22 @@ export default function Login() {
                   {laden && <Loader2 size={16} className="animate-spin" />}
                   Anmelden
                 </button>
-                {schritt.authenticatorAppAktiv && (
-                  <div className="flex justify-end text-sm">
-                    <button type="button" onClick={() => { setMitWiederherstellung(w => !w); setCode(""); setFehler(""); }}
-                      className="text-[rgb(var(--accent))] hover:underline">
-                      {mitWiederherstellung ? "Code aus der App" : "Handy nicht zur Hand?"}
-                    </button>
+                {(schritt.authenticatorAppAktiv || schritt.radiusAktiv) && (
+                  <div className="flex justify-end flex-wrap gap-x-3 gap-y-1 text-sm">
+                    {schritt.authenticatorAppAktiv && eingabeArt !== "app" && (
+                      <button type="button" onClick={() => { setEingabeArt("app"); setCode(""); setFehler(""); }}
+                        className="text-[rgb(var(--accent))] hover:underline">Code aus der App</button>
+                    )}
+                    {schritt.radiusAktiv && eingabeArt !== "radius" && (
+                      <button type="button" onClick={() => { setEingabeArt("radius"); setCode(""); setFehler(""); }}
+                        className="text-[rgb(var(--accent))] hover:underline">WatchGuard-Token</button>
+                    )}
+                    {eingabeArt !== "wiederherstellung" && (
+                      <button type="button" onClick={() => { setEingabeArt("wiederherstellung"); setCode(""); setFehler(""); }}
+                        className="text-[rgb(var(--accent))] hover:underline">
+                        {eingabeArt === "app" ? "Handy nicht zur Hand?" : "Wiederherstellungscode"}
+                      </button>
+                    )}
                   </div>
                 )}
               </form>
@@ -230,8 +252,50 @@ export default function Login() {
               className="w-full flex items-center justify-center gap-1.5 border border-gray-300 rounded-lg py-2.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-60">
               <Fingerprint size={15} /> Sicherheitsschlüssel
             </button>
+            {schritt.radiusVerfuegbar && (
+              <button type="button" disabled={laden} onClick={() => setSchritt({ art: "einrichten-radius", zwischenToken: schritt.zwischenToken, radiusVerfuegbar: true })}
+                className="w-full flex items-center justify-center gap-1.5 border border-gray-300 rounded-lg py-2.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-60">
+                <KeyRound size={15} /> WatchGuard-/RADIUS-Token
+              </button>
+            )}
             {fehler && <Fehler text={fehler} />}
             <button type="button" onClick={zurueck} className="text-sm text-gray-500 hover:underline">Abbrechen</button>
+          </div>
+        )}
+
+        {schritt.art === "einrichten-radius" && (
+          <div className="space-y-4">
+            <Titel text="WatchGuard-/RADIUS-Token einrichten" />
+            <form
+              onSubmit={async e => {
+                e.preventDefault();
+                if (schritt.art !== "einrichten-radius") return;
+                setFehler("");
+                setLaden(true);
+                try {
+                  const r = await api.auth.einrichtenRadiusBestaetigen(schritt.zwischenToken, code);
+                  setSchritt({ art: "codes", token: r.token, codes: r.wiederherstellungscodes });
+                } catch (err) {
+                  setFehler(err instanceof Error ? err.message : "Fehler");
+                  setCode("");
+                } finally {
+                  setLaden(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <p className="text-sm text-gray-600">
+                Dein Firmen-Token existiert schon – zur Bestätigung einmal den aktuellen Code eingeben.
+              </p>
+              <CodeFeld wert={code} onAendern={setCode} radius />
+              {fehler && <Fehler text={fehler} />}
+              <button type="submit" disabled={laden || !code.trim()}
+                className="w-full bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2">
+                {laden && <Loader2 size={16} className="animate-spin" />} Bestätigen
+              </button>
+            </form>
+            <button type="button" onClick={() => { setCode(""); setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken, radiusVerfuegbar: schritt.radiusVerfuegbar }); }}
+              className="text-sm text-gray-500 hover:underline">Zurück zur Auswahl</button>
           </div>
         )}
 
@@ -245,7 +309,7 @@ export default function Login() {
                 setSchritt({ art: "codes", token: r.token, codes: r.wiederherstellungscodes });
               }}
             />
-            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken })}
+            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken, radiusVerfuegbar: schritt.radiusVerfuegbar })}
               className="text-sm text-gray-500 hover:underline">Zurück zur Auswahl</button>
           </div>
         )}
@@ -259,7 +323,7 @@ export default function Login() {
                 setSchritt({ art: "codes", token: r.token, codes: r.wiederherstellungscodes });
               }}
             />
-            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken })}
+            <button type="button" onClick={() => setSchritt({ art: "einrichten-wahl", zwischenToken: schritt.zwischenToken, radiusVerfuegbar: schritt.radiusVerfuegbar })}
               className="text-sm text-gray-500 hover:underline">Abbrechen</button>
           </div>
         )}

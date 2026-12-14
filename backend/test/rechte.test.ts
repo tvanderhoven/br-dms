@@ -37,6 +37,8 @@ const OEFFENTLICH = new Set([
   "POST /api/auth/login/einrichten/bestaetigen",
   "POST /api/auth/login/einrichten/sicherheitsschluessel/start",
   "POST /api/auth/login/einrichten/sicherheitsschluessel/abschliessen",
+  "POST /api/auth/login/radius",                              // weitere Alternative: Code vom RADIUS-Server
+  "POST /api/auth/login/einrichten/radius/bestaetigen",
   "POST /api/auth/passwort-vergessen",
   "POST /api/auth/passwort-reset",
   "POST /api/kummerkasten",                 // anonymer Kummerkasten, rate-limited

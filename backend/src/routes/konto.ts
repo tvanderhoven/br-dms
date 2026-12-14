@@ -14,6 +14,8 @@
  * POST   /api/konto/sicherheitsschluessel/start        – Registrierung beginnen (Passwort), liefert Challenge
  * POST   /api/konto/sicherheitsschluessel/abschliessen – Antwort des Dongles prüfen, Namen vergeben
  * DELETE /api/konto/sicherheitsschluessel/:id          – einen Schlüssel entfernen
+ * POST   /api/konto/radius/aktivieren   – Firmen-Token einmalig bestätigen (Passwort + aktueller Code)
+ * DELETE /api/konto/radius               – abschalten (Passwort; nicht bei Pflicht ohne anderen Faktor)
  * GET    /api/konto/benachrichtigungen      – Stufe je Ereignis (aus / nur im System / mit E-Mail)
  * PUT    /api/konto/benachrichtigungen      – Stufen speichern
  * POST   /api/konto/aktiv                   – "zuletzt aktiv" für den Mail-Rückfall (nur intern)
@@ -41,6 +43,7 @@ import {
   loeschen as sicherheitsschluesselLoeschen, registrierungAbschliessen, registrierungStart,
   vorhanden as sicherheitsschluesselVorhanden,
 } from "../lib/sicherheitsschluessel.js";
+import { radiusBereit, radiusCodePruefen } from "../lib/radiusZweiFaktor.js";
 
 const audit = (request: FastifyRequest, aktion: AuditAktion, details: Record<string, unknown> = {}) =>
   prisma.auditLog.create({
@@ -74,12 +77,12 @@ export async function kontoRouten(app: FastifyInstance): Promise<void> {
       where:  { id: request.benutzer.sub },
       select: {
         id: true, name: true, email: true, einladungEmail: true, rolle: true,
-        letzterLogin: true, erstelltAm: true, zweiFaktorAktiv: true, zweiFaktorWiederherstellung: true,
+        letzterLogin: true, erstelltAm: true, zweiFaktorAktiv: true, zweiFaktorWiederherstellung: true, radiusAktiv: true,
       },
     });
     if (!b) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
     const richtlinie = await zweiFaktorRichtlinie();
-    const { zweiFaktorWiederherstellung, zweiFaktorAktiv, ...profil } = b;
+    const { zweiFaktorWiederherstellung, zweiFaktorAktiv, radiusAktiv, ...profil } = b;
     return reply.send({
       ...profil,
       zweiFaktor: {
@@ -87,8 +90,10 @@ export async function kontoRouten(app: FastifyInstance): Promise<void> {
         aktiv:         zweiFaktorAktiv && richtlinie.modus !== "aus",
         pflicht:       richtlinie.pflichtRollen.includes(b.rolle),
         restCodes:     zweiFaktorWiederherstellung.length,
-        // Gleichrangige Alternative zur Authenticator-App – zählt für sich schon als "Pflicht erfüllt"
+        // Gleichrangige Alternativen zur Authenticator-App – zählen für sich schon als "Pflicht erfüllt"
         sicherheitsschluesselVorhanden: await sicherheitsschluesselVorhanden(b.id),
+        radiusVerfuegbar: await radiusBereit(),
+        radiusAktiv,
       },
     });
   });
@@ -364,6 +369,67 @@ export async function kontoRouten(app: FastifyInstance): Promise<void> {
         await prisma.benutzer.update({ where: { id: request.benutzer.sub }, data: { zweiFaktorWiederherstellung: [] } });
       }
       await audit(request, AuditAktion.SICHERHEITSSCHLUESSEL_ENTFERNT);
+      return reply.send({ ok: true });
+    }
+  );
+
+  // ── RADIUS (Firmen-Token, z. B. WatchGuard AuthPoint, siehe lib/radiusZweiFaktor.ts) ──
+  // Kein Registrierungsschritt wie bei App/Schlüssel: der Token existiert schon beim
+  // Server der Firma. Hier wird nur einmalig mit einem echten Code bestätigt, dass er
+  // für diese Person wirklich funktioniert, bevor er als Faktor zählt.
+  app.post<{ Body: { passwort: string; code: string } }>(
+    "/radius/aktivieren",
+    {
+      ...login,
+      config: { rateLimit: { max: 10, timeWindow: "10 minutes" } },
+      schema: {
+        body: {
+          type: "object", required: ["passwort", "code"],
+          properties: { passwort: { type: "string", minLength: 1 }, code: { type: "string", minLength: 1, maxLength: 20 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!(await radiusBereit())) return reply.status(403).send({ fehler: "RADIUS ist in dieser Installation nicht eingerichtet" });
+      const b = await prisma.benutzer.findUnique({ where: { id: request.benutzer.sub }, select: { email: true, radiusAktiv: true } });
+      if (!b) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
+      if (b.radiusAktiv) return reply.status(409).send({ fehler: "Ist schon aktiviert" });
+      if (!(await passwortStimmt(request, request.body.passwort))) {
+        return reply.status(400).send({ fehler: "Passwort ist falsch" });
+      }
+      if (!(await radiusCodePruefen(b.email, request.body.code))) {
+        return reply.status(400).send({ fehler: "Code vom RADIUS-Server nicht angenommen" });
+      }
+      await prisma.benutzer.update({ where: { id: request.benutzer.sub }, data: { radiusAktiv: true } });
+      await audit(request, AuditAktion.RADIUS_AKTIVIERT);
+
+      // Erster Faktor überhaupt (keine App, keine Schlüssel): wie bei deren Einrichtung alte
+      // Sitzungen ohne zweiten Faktor beenden und frische Wiederherstellungscodes mitgeben.
+      const wiederherstellungscodes = await wiederherstellungSicherstellen(request.benutzer.sub);
+      if (!wiederherstellungscodes) return reply.send({ ok: true, wiederherstellungscodes: null });
+      const aktualisiert = await prisma.benutzer.update({
+        where: { id: request.benutzer.sub }, data: { tokenVersion: { increment: 1 } },
+        select: { id: true, email: true, rolle: true, tokenVersion: true },
+      });
+      return reply.send({ ok: true, wiederherstellungscodes, token: await anmeldeTokenErneuern(request, reply, aktualisiert) });
+    }
+  );
+
+  app.delete<{ Body: { passwort: string } }>(
+    "/radius",
+    { ...login, config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: nurPasswort },
+    async (request, reply) => {
+      const b = await prisma.benutzer.findUnique({ where: { id: request.benutzer.sub }, select: { zweiFaktorAktiv: true, rolle: true } });
+      if (!b) return reply.status(404).send({ fehler: "Benutzer nicht gefunden" });
+      const hatSchluessel = await sicherheitsschluesselVorhanden(request.benutzer.sub);
+      if (!b.zweiFaktorAktiv && !hatSchluessel && await istPflicht(b.rolle)) {
+        return reply.status(403).send({ fehler: "Für deine Rolle ist ein zweiter Faktor Pflicht – das ist dein letzter" });
+      }
+      if (!(await passwortStimmt(request, request.body.passwort))) {
+        return reply.status(400).send({ fehler: "Passwort ist falsch" });
+      }
+      await prisma.benutzer.update({ where: { id: request.benutzer.sub }, data: { radiusAktiv: false } });
+      await audit(request, AuditAktion.RADIUS_DEAKTIVIERT);
       return reply.send({ ok: true });
     }
   );

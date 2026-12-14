@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, FormEvent } from "react";
 import { Settings, Save, Loader2, RotateCcw, Users, Clock, FileText, Upload, Trash2, Palette, Download, FolderOpen, CheckCircle2, XCircle, Puzzle, Scale, RefreshCw, AlertTriangle, Edit3, Plus, Star } from "lucide-react";
-import { api, ROLLE_LABEL, ZweiFaktorRichtlinie, WatchfolderLogEintrag, Aufbewahrungsregel, ProtokollEinstellungen, KATEGORIE_LABEL, DesignEinstellungen, Rolle, ModuleKey, MODULE_KEYS, MODULE_LABEL, GesetzStatus, Geschlecht, Zeitmodell, FeiertagsEinstellung, EingangMailsEinstellung, EntgeltsystemAntwort, Amtszeit, EinladungDetail, EINLADUNG_DETAIL_LABEL, EINLADUNG_DETAIL_HINWEIS, Signatur, SignaturStandard, VideoLinks } from "../lib/api";
+import { api, ROLLE_LABEL, ZweiFaktorRichtlinie, RadiusKonfiguration, WatchfolderLogEintrag, Aufbewahrungsregel, ProtokollEinstellungen, KATEGORIE_LABEL, DesignEinstellungen, Rolle, ModuleKey, MODULE_KEYS, MODULE_LABEL, GesetzStatus, Geschlecht, Zeitmodell, FeiertagsEinstellung, EingangMailsEinstellung, EntgeltsystemAntwort, Amtszeit, EinladungDetail, EINLADUNG_DETAIL_LABEL, EINLADUNG_DETAIL_HINWEIS, Signatur, SignaturStandard, VideoLinks } from "../lib/api";
 import BenutzerVerwaltung from "./Benutzer";
 
 type Tab = "fristen" | "benutzer" | "protokoll" | "design" | "system" | "module" | "gesetze" | "amtsuebergabe";
@@ -864,6 +864,109 @@ function ZweiFaktorEinstellung() {
               </p>
             </div>
           )}
+          <div className="flex items-center gap-3">
+            <button
+              onClick={speichernKlick}
+              disabled={speichern}
+              className="flex items-center gap-1.5 bg-[rgb(var(--accent))] hover:brightness-90 disabled:opacity-60 text-white text-sm font-medium px-3 py-1.5 rounded-lg transition-colors"
+            >
+              {speichern && <Loader2 size={14} className="animate-spin" />}
+              Speichern
+            </button>
+            {gespeichert && <span className="text-green-700 text-sm">Gespeichert.</span>}
+          </div>
+          {fehler && <p className="text-red-700 text-sm">{fehler}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── RADIUS als dritter Zweit-Faktor (Firmen-Token, siehe lib/radiusZweiFaktor.ts) ──
+function RadiusEinstellung() {
+  const [k, setK]             = useState<RadiusKonfiguration | null>(null);
+  const [aktiv, setAktiv]     = useState(false);
+  const [host, setHost]       = useState("");
+  const [port, setPort]       = useState("1812");
+  const [secret, setSecret]   = useState("");
+  const [speichern, setSpeichern] = useState(false);
+  const [gespeichert, setGespeichert] = useState(false);
+  const [fehler, setFehler]   = useState("");
+
+  useEffect(() => {
+    api.einstellungen.radius().then(r => {
+      setK(r);
+      setAktiv(r.aktiv);
+      setHost(r.host ?? "");
+      setPort(String(r.port));
+    }).catch(e => setFehler(e instanceof Error ? e.message : "Fehler"));
+  }, []);
+
+  async function speichernKlick() {
+    const p = parseInt(port, 10);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+      setFehler("Bitte einen gültigen Port (1–65535) eingeben");
+      return;
+    }
+    setFehler("");
+    setSpeichern(true);
+    setGespeichert(false);
+    try {
+      const r = await api.einstellungen.radiusSpeichern({ aktiv, host, port: p, secret: secret.trim() || undefined });
+      setK(r);
+      setSecret("");
+      setGespeichert(true);
+      setTimeout(() => setGespeichert(false), 3000);
+    } catch (err) {
+      setFehler(err instanceof Error ? err.message : "Speichern fehlgeschlagen");
+    } finally {
+      setSpeichern(false);
+    }
+  }
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+      <h2 className="font-semibold text-gray-800 mb-1">RADIUS-Zweitfaktor (Firmen-Token)</h2>
+      <p className="text-sm text-gray-500 mb-4">
+        Dritte, gleichrangige Alternative zu Authenticator-App und Sicherheitsschlüssel – für Betriebe, die
+        ihre Beschäftigten schon über einen RADIUS-Server mit zeitbasierten Firmen-Token ausstatten (z. B.
+        WatchGuard AuthPoint). Angemeldet wird mit dem Teil der BR-DMS-E-Mail vor dem „@“ als Benutzername.
+        Aktiviert wird es danach von jeder Person selbst unter „Mein Konto“.
+      </p>
+      {!k ? (
+        fehler ? <p className="text-red-700 text-sm">{fehler}</p> : <div className="flex items-center text-gray-400 text-sm"><Loader2 size={16} className="animate-spin mr-2" /> Laden…</div>
+      ) : (
+        <div className="space-y-4">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={aktiv} onChange={e => setAktiv(e.target.checked)} className="rounded-sm border-gray-300" />
+            <span className="text-sm text-gray-700">Eingeschaltet</span>
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-3">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Server (Host/IP)</label>
+              <input
+                value={host} onChange={e => setHost(e.target.value)} placeholder="radius.beispiel.local"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-[rgb(var(--accent))]"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Port</label>
+              <input
+                value={port} onChange={e => setPort(e.target.value)} inputMode="numeric"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-[rgb(var(--accent))]"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Shared Secret {k.secretGesetzt && <span className="text-xs text-green-700 font-normal">(hinterlegt)</span>}
+            </label>
+            <input
+              type="password" value={secret} onChange={e => setSecret(e.target.value)}
+              placeholder={k.secretGesetzt ? "Leer lassen, um das bestehende zu behalten" : "Shared Secret"}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-[rgb(var(--accent))]"
+            />
+          </div>
           <div className="flex items-center gap-3">
             <button
               onClick={speichernKlick}
@@ -1952,6 +2055,7 @@ function SystemTab() {
 
       {meineRolle === "ADMIN" && <SicherheitEinstellung />}
       {meineRolle === "ADMIN" && <ZweiFaktorEinstellung />}
+      {meineRolle === "ADMIN" && <RadiusEinstellung />}
       {meineRolle && ["VORSITZ", "STELLVERTRETER", "ADMIN"].includes(meineRolle) && <GehaltstabelleZweiterFaktorEinstellung />}
       {meineRolle === "ADMIN" && <GehaltstabelleGefahrenzone />}
     </div>

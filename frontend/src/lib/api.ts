@@ -165,6 +165,12 @@ export const api = {
       anmeldeSchritt<PublicKeyCredentialRequestOptionsJSON>("/api/auth/login/sicherheitsschluessel/start", { zwischenToken }),
     sicherheitsschluesselAbschliessen: (zwischenToken: string, antwort: AuthenticationResponseJSON) =>
       anmeldeSchritt<{ token: string }>("/api/auth/login/sicherheitsschluessel/abschliessen", { zwischenToken, antwort }),
+    // Weitere Alternative zum Code aus der App: Code vom RADIUS-Server (Firmen-Token)
+    radius: (zwischenToken: string, code: string) =>
+      anmeldeSchritt<{ token: string; restCodes?: number }>("/api/auth/login/radius", { zwischenToken, code }),
+    // Pflicht-Einrichtung, weitere Alternative: kein eigener Start-Schritt nötig
+    einrichtenRadiusBestaetigen: (zwischenToken: string, code: string) =>
+      anmeldeSchritt<{ token: string; wiederherstellungscodes: string[] }>("/api/auth/login/einrichten/radius/bestaetigen", { zwischenToken, code }),
     me: () => request<Benutzer>("/api/auth/me"),
     /** Macht serverseitig alle Tokens dieses Benutzers ungültig (auch auf anderen Rechnern) */
     logout: () => request<{ nachricht: string }>("/api/auth/logout", { method: "POST" }),
@@ -218,6 +224,17 @@ export const api = {
       loeschen: (id: string) =>
         request<{ ok: boolean }>(`/api/konto/sicherheitsschluessel/${id}`, { method: "DELETE" }),
     },
+    // RADIUS/Firmen-Token (z. B. WatchGuard AuthPoint) – kein eigenes Geheimnis hier,
+    // der Code wird live gegen den Server geprüft (siehe lib/radiusZweiFaktor.ts)
+    radiusAktivieren: async (passwort: string, code: string) => {
+      const res = await request<{ ok: boolean; wiederherstellungscodes: string[] | null; token?: string }>(
+        "/api/konto/radius/aktivieren", { method: "POST", body: JSON.stringify({ passwort, code }) },
+      );
+      if (res.token) localStorage.setItem("brdms_token", res.token);
+      return res;
+    },
+    radiusAbschalten: (passwort: string) =>
+      request<{ ok: boolean }>("/api/konto/radius", { method: "DELETE", body: JSON.stringify({ passwort }) }),
     benachrichtigungen: () => request<BenachrichtigungEinstellungen>("/api/konto/benachrichtigungen"),
     benachrichtigungenSpeichern: (stufen: Partial<Record<BenachrichtigungArt, BenachrichtigungStufe>>) =>
       request<{ ok: boolean }>("/api/konto/benachrichtigungen", { method: "PUT", body: JSON.stringify({ stufen }) }),
@@ -730,6 +747,9 @@ export const api = {
     zweiFaktor: () => request<ZweiFaktorRichtlinie>("/api/einstellungen/zwei-faktor"),
     zweiFaktorSpeichern: (r: ZweiFaktorRichtlinie) =>
       request<ZweiFaktorRichtlinie>("/api/einstellungen/zwei-faktor", { method: "PUT", body: JSON.stringify(r) }),
+    radius: () => request<RadiusKonfiguration>("/api/einstellungen/radius"),
+    radiusSpeichern: (daten: { aktiv: boolean; host: string; port: number; secret?: string }) =>
+      request<RadiusKonfiguration>("/api/einstellungen/radius", { method: "PUT", body: JSON.stringify(daten) }),
     gehaltstabelleZweiterFaktor: () => request<{ aktiv: boolean }>("/api/einstellungen/gehaltstabelle-zweiter-faktor"),
     gehaltstabelleZweiterFaktorSpeichern: (aktiv: boolean) =>
       request<{ aktiv: boolean }>("/api/einstellungen/gehaltstabelle-zweiter-faktor", { method: "PUT", body: JSON.stringify({ aktiv }) }),
@@ -1050,17 +1070,21 @@ export const ROLLE_LABEL: Record<Rolle, string> = {
 
 export type LoginAntwort =
   | { token: string; benutzer: Benutzer; zweiterFaktor?: undefined; einrichtungNoetig?: undefined }
-  | { zweiterFaktor: true; zwischenToken: string; token?: undefined; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean }
-  | { einrichtungNoetig: true; zwischenToken: string; token?: undefined; zweiterFaktor?: undefined };
+  | { zweiterFaktor: true; zwischenToken: string; token?: undefined; sicherheitsschluesselVerfuegbar: boolean; authenticatorAppAktiv: boolean; radiusAktiv: boolean }
+  | { einrichtungNoetig: true; zwischenToken: string; token?: undefined; zweiterFaktor?: undefined; radiusVerfuegbar: boolean };
 
 export interface ZweiFaktorEinrichtung { geheimnis: string; qrCode: string }
 export interface ZweiFaktorRichtlinie { modus: "aus" | "freiwillig"; pflichtRollen: Rolle[] }
 export interface Sicherheitsschluessel { id: string; name: string; erstelltAm: string; zuletztGenutztAm: string | null }
+export interface RadiusKonfiguration { aktiv: boolean; host: string | null; port: number; secretGesetzt: boolean }
 
 export interface MeinKonto {
   id: string; name: string; email: string; einladungEmail: string | null; rolle: Rolle;
   letzterLogin: string | null; erstelltAm: string;
-  zweiFaktor: { modus: "aus" | "freiwillig"; aktiv: boolean; pflicht: boolean; restCodes: number; sicherheitsschluesselVorhanden: boolean };
+  zweiFaktor: {
+    modus: "aus" | "freiwillig"; aktiv: boolean; pflicht: boolean; restCodes: number;
+    sicherheitsschluesselVorhanden: boolean; radiusVerfuegbar: boolean; radiusAktiv: boolean;
+  };
 }
 
 export interface Anmeldung { zeitpunkt: string; ip: string | null; userAgent: string | null; erfolg: boolean }
@@ -1068,6 +1092,7 @@ export interface Anmeldung { zeitpunkt: string; ip: string | null; userAgent: st
 export interface Benutzer {
   id: string; name: string; email: string; rolle: Rolle;
   zweiFaktorAktiv?: boolean;      // nur für Vorsitz/Stellvertretung/Admin geliefert
+  radiusAktiv?: boolean;          // dito – WatchGuard-/RADIUS-Token aktiviert
   sicherheitsschluesselAnzahl?: number; // dito – Anzahl registrierter Hardware-Dongles
   aktiv: boolean; letzterLogin?: string; istVertretungFuer?: string;
   geschlecht?: Geschlecht | null; wahlReihenfolge?: number | null;

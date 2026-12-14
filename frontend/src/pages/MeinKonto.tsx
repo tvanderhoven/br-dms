@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState, FormEvent, ReactNode } from "react";
-import { UserCircle, ShieldCheck, KeyRound, LogOut, Loader2, Pencil, X, History, Check, Bell, Fingerprint, Trash2, Plus } from "lucide-react";
+import { UserCircle, ShieldCheck, KeyRound, LogOut, Loader2, Pencil, X, History, Check, Bell, Fingerprint, Trash2, Plus, Router } from "lucide-react";
 import { startRegistration, type RegistrationResponseJSON } from "@simplewebauthn/browser";
 import {
   api, Anmeldung, MeinKonto as Konto, ROLLE_LABEL, Sicherheitsschluessel, ZweiFaktorEinrichtung, formatDatum,
@@ -38,7 +38,7 @@ export default function MeinKonto() {
   const [anmeldungen, setAnmeldungen] = useState<Anmeldung[]>([]);
   const [fehler, setFehler]         = useState("");
   const [pwOffen, setPwOffen]       = useState(false);
-  const [dialog, setDialog]         = useState<null | "email" | "2fa-ein" | "2fa-aus" | "codes">(null);
+  const [dialog, setDialog]         = useState<null | "email" | "2fa-ein" | "2fa-aus" | "codes" | "radius-ein" | "radius-aus">(null);
   const [hinweis, setHinweis]       = useState("");
 
   function laden() {
@@ -146,6 +146,27 @@ export default function MeinKonto() {
             )}
           </Zeile>
           {zf.modus !== "aus" && <SicherheitsschluesselZeile onFehler={setFehler} onGeaendert={laden} />}
+          {zf.modus !== "aus" && (zf.radiusVerfuegbar || zf.radiusAktiv) && (
+            <Zeile
+              label="WatchGuard-/RADIUS-Token"
+              aktion={zf.radiusAktiv ? (
+                (!zf.pflicht || zf.aktiv || zf.sicherheitsschluesselVorhanden) && <button onClick={() => setDialog("radius-aus")} className={knopf}>Abschalten</button>
+              ) : zf.radiusVerfuegbar ? (
+                <button onClick={() => setDialog("radius-ein")} className={hauptKnopf}><Router size={14} /> Aktivieren</button>
+              ) : null}
+            >
+              {zf.radiusAktiv ? (
+                <span className="inline-flex items-center gap-1 text-green-700 font-medium"><ShieldCheck size={14} /> Aktiv</span>
+              ) : zf.radiusVerfuegbar ? (
+                <span className="text-gray-500">
+                  Noch nicht aktiviert.
+                  <span className="block text-xs text-gray-400">Firmen-Token per RADIUS (z. B. WatchGuard AuthPoint) – kein zusätzliches Gerät nötig.</span>
+                </span>
+              ) : (
+                <span className="text-gray-500">Server nicht erreichbar oder von der Installation nicht eingerichtet.</span>
+              )}
+            </Zeile>
+          )}
         </dl>
       </Karte>
 
@@ -200,6 +221,13 @@ export default function MeinKonto() {
         />
       )}
       {dialog === "codes" && <NeueCodesDialog onSchliessen={() => { setDialog(null); laden(); }} />}
+      {dialog === "radius-ein" && <RadiusAktivierenDialog onSchliessen={() => { setDialog(null); laden(); }} />}
+      {dialog === "radius-aus" && (
+        <RadiusAbschaltenDialog
+          onSchliessen={() => setDialog(null)}
+          onFertig={() => { setDialog(null); laden(); meldung("WatchGuard-/RADIUS-Token abgeschaltet."); }}
+        />
+      )}
     </div>
   );
 }
@@ -448,6 +476,50 @@ function ZweiFaktorAbschaltenDialog({ hatSchluessel, onSchliessen, onFertig }: {
             ? "Danach reicht zum Anmelden dein Sicherheitsschlüssel. Die Wiederherstellungscodes bleiben gültig."
             : "Danach reicht wieder das Passwort. Die Wiederherstellungscodes werden ungültig."}
         </p>
+      </MitPasswort>
+    </Dialog>
+  );
+}
+
+// ── RADIUS/Firmen-Token (z. B. WatchGuard AuthPoint) ────────────
+// Kein eigener Start-Schritt wie bei der App: der Token existiert schon beim Server
+// der Firma, hier wird nur einmalig mit einem echten Code bestätigt, dass er funktioniert.
+function RadiusAktivierenDialog({ onSchliessen }: { onSchliessen: () => void }) {
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+
+  return (
+    <Dialog titel="WatchGuard-/RADIUS-Token aktivieren" onSchliessen={onSchliessen}>
+      {codes ? (
+        <Wiederherstellungscodes codes={codes} onFertig={onSchliessen} fertigText="Fertig" />
+      ) : (
+        <MitPasswort
+          knopfText="Aktivieren"
+          onAbsenden={async pw => {
+            const r = await api.konto.radiusAktivieren(pw, code);
+            if (r.wiederherstellungscodes) setCodes(r.wiederherstellungscodes);
+            else onSchliessen();
+          }}
+        >
+          <p className="text-sm text-gray-600">
+            Zur Bestätigung einmal den aktuellen Code von deinem Firmen-Token eingeben. Danach reicht
+            er zusätzlich zum Passwort zum Anmelden.
+          </p>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Code vom Token</label>
+            <CodeFeld wert={code} onAendern={setCode} radius />
+          </div>
+        </MitPasswort>
+      )}
+    </Dialog>
+  );
+}
+
+function RadiusAbschaltenDialog({ onSchliessen, onFertig }: { onSchliessen: () => void; onFertig: () => void }) {
+  return (
+    <Dialog titel="WatchGuard-/RADIUS-Token abschalten" onSchliessen={onSchliessen}>
+      <MitPasswort knopfText="Abschalten" gefaehrlich onAbsenden={async pw => { await api.konto.radiusAbschalten(pw); onFertig(); }}>
+        <p className="text-sm text-gray-600">Danach reicht er nicht mehr zum Anmelden.</p>
       </MitPasswort>
     </Dialog>
   );

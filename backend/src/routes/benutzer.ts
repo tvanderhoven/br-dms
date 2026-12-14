@@ -92,6 +92,7 @@ export async function benutzerRouten(app: FastifyInstance): Promise<void> {
           verschwiegenheitBestaetigtAm: leitung,
           verschwiegenheitDateiname:    leitung,
           zweiFaktorAktiv:  leitung,
+          radiusAktiv:      leitung,
           _count: { select: { sicherheitsschluessel: true } },
         },
         orderBy: [{ rolle: "asc" }, { name: "asc" }],
@@ -430,9 +431,9 @@ export async function benutzerRouten(app: FastifyInstance): Promise<void> {
       await prisma.benutzer.update({
         where: { id: benutzer.id },
         // bestehende Sitzungen enden; Wiederherstellungscodes leer, da gleich auch die Schlüssel weg sind
-        data:  { ...ZWEI_FAKTOR_LEEREN, zweiFaktorWiederherstellung: [], tokenVersion: { increment: 1 } },
+        data:  { ...ZWEI_FAKTOR_LEEREN, radiusAktiv: false, zweiFaktorWiederherstellung: [], tokenVersion: { increment: 1 } },
       });
-      await sicherheitsschluesselAlleLoeschen(benutzer.id); // kompletter Reset: App UND alle Schlüssel
+      await sicherheitsschluesselAlleLoeschen(benutzer.id); // kompletter Reset: App, Schlüssel UND RADIUS
       await prisma.auditLog.create({
         data: {
           benutzerId: request.benutzer.sub,

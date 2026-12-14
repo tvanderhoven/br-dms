@@ -261,6 +261,8 @@ enum AuditAktion {
   ZWEI_FAKTOR_ZURUECKGESETZT
   SICHERHEITSSCHLUESSEL_HINZUGEFUEGT
   SICHERHEITSSCHLUESSEL_ENTFERNT
+  RADIUS_AKTIVIERT
+  RADIUS_DEAKTIVIERT
   ZUGRIFF_VERWEIGERT
   SITZUNG_ERSTELLT
   SITZUNG_AKTUALISIERT
@@ -348,6 +350,12 @@ model Benutzer {
   // Registrierung bzw. Anmeldung gesetzt, danach sofort wieder gelöscht (Einmalgebrauch).
   webauthnChallenge     String?  @map("webauthn_challenge")
   sicherheitsschluessel Sicherheitsschluessel[]
+
+  // RADIUS-Zweitfaktor (Firmen-Token, z. B. WatchGuard AuthPoint, siehe lib/radiusZweiFaktor.ts) –
+  // gleichrangige dritte Alternative. Kein eigenes Geheimnis hier: der Code wird live gegen den in
+  // den Systemeinstellungen hinterlegten RADIUS-Server geprüft; dieser Haken bestätigt nur, dass
+  // die Person das einmal erfolgreich getan hat (Benutzername = Teil der E-Mail vor dem "@").
+  radiusAktiv Boolean @default(false) @map("radius_aktiv")
 
   istVertretungFuer String?                      @map("ist_vertretung_fuer")
   // Haken „Protokollführung“ = darf protokollieren (z. B. ständige Schriftführung laut GO);

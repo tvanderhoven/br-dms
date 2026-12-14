@@ -60,8 +60,8 @@ export function QrEinrichtung({ daten, onBestaetigen }: {
   );
 }
 
-export function CodeFeld({ wert, onAendern, wiederherstellung = false }: {
-  wert: string; onAendern: (v: string) => void; wiederherstellung?: boolean;
+export function CodeFeld({ wert, onAendern, wiederherstellung = false, radius = false }: {
+  wert: string; onAendern: (v: string) => void; wiederherstellung?: boolean; radius?: boolean;
 }) {
   return (
     <input
@@ -73,7 +73,7 @@ export function CodeFeld({ wert, onAendern, wiederherstellung = false }: {
       maxLength={wiederherstellung ? 12 : 7}
       placeholder={wiederherstellung ? "xxxx-xxxx" : "123 456"}
       className={`${eingabeKlasse} text-center tracking-widest font-mono text-lg`}
-      aria-label={wiederherstellung ? "Wiederherstellungscode" : "Code aus der Authenticator-App"}
+      aria-label={wiederherstellung ? "Wiederherstellungscode" : radius ? "Code vom RADIUS-Server (Firmen-Token)" : "Code aus der Authenticator-App"}
     />
   );
 }

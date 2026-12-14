@@ -8,6 +8,8 @@
  * POST /api/auth/login/einrichten/bestaetigen
  * POST /api/auth/login/einrichten/sicherheitsschluessel/start       – 2FA-Pflicht, Alternative
  * POST /api/auth/login/einrichten/sicherheitsschluessel/abschliessen
+ * POST /api/auth/login/radius                            – Code vom RADIUS-Server (Firmen-Token)
+ * POST /api/auth/login/einrichten/radius/bestaetigen      – 2FA-Pflicht, Alternative ohne eigene Einrichtung
  * POST /api/auth/logout
  * GET  /api/auth/me
  */
@@ -23,6 +25,7 @@ import { authenticate } from "../middleware/auth.js";
 import { sendePasswortReset } from "../lib/mailer.js";
 import { anmeldeToken, anmeldeTokenErneuern, STANDARD_LAUFZEIT, zwischenToken, type Zweck } from "../lib/anmeldeToken.js";
 import { anmeldeCodePruefen, einrichtungAbschliessen, einrichtungStarten, istPflicht, wiederherstellungSicherstellen, zweiFaktorRichtlinie } from "../lib/zweiFaktor.js";
+import { radiusBereit, radiusCodePruefen } from "../lib/radiusZweiFaktor.js";
 import {
   loginAbschliessen as sicherheitsschluesselLoginAbschliessen, loginStart as sicherheitsschluesselLoginStart,
   registrierungAbschliessen as sicherheitsschluesselRegistrierungAbschliessen, registrierungStart as sicherheitsschluesselRegistrierungStart,
@@ -67,7 +70,7 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
 
       const benutzer = await prisma.benutzer.findFirst({
         where:  istEmail ? { email: eingabe } : { email: { startsWith: `${eingabe}@` } },
-        select: { id: true, name: true, email: true, rolle: true, aktiv: true, passwortHash: true, tokenVersion: true, zweiFaktorAktiv: true },
+        select: { id: true, name: true, email: true, rolle: true, aktiv: true, passwortHash: true, tokenVersion: true, zweiFaktorAktiv: true, radiusAktiv: true },
       });
 
       // Timing-sicherer Vergleich (kein User-Enumeration)
@@ -87,22 +90,28 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
         return reply.status(401).send({ fehler: "E-Mail oder Passwort falsch" });
       }
 
-      // Zweiter Faktor: Authenticator-App und Sicherheitsschlüssel sind gleichrangige Alternativen
-      // (auch beide zusammen) – einer von beiden eingerichtet → danach fragen; Pflicht, aber
-      // keiner eingerichtet → erst einrichten. Steht die 2FA in den Einstellungen auf "aus", nie.
+      // Zweiter Faktor: Authenticator-App, Sicherheitsschlüssel und RADIUS-Firmen-Token sind
+      // gleichrangige Alternativen (auch mehrere zusammen) – einer davon eingerichtet → danach
+      // fragen; Pflicht, aber keiner eingerichtet → erst einrichten. Steht die 2FA in den
+      // Einstellungen auf "aus", nie.
       const bleiben = eingeloggtBleiben !== false;
       if ((await zweiFaktorRichtlinie()).modus !== "aus") {
         const hatSchluessel = await sicherheitsschluesselVorhanden(benutzer.id);
-        if (benutzer.zweiFaktorAktiv || hatSchluessel) {
+        if (benutzer.zweiFaktorAktiv || hatSchluessel || benutzer.radiusAktiv) {
           return reply.send({
             zweiterFaktor: true,
             zwischenToken: await zwischenToken(reply, benutzer, "zweiter-faktor", bleiben),
             sicherheitsschluesselVerfuegbar: hatSchluessel,
             authenticatorAppAktiv: benutzer.zweiFaktorAktiv,
+            radiusAktiv: benutzer.radiusAktiv,
           });
         }
         if (await istPflicht(benutzer.rolle)) {
-          return reply.send({ einrichtungNoetig: true, zwischenToken: await zwischenToken(reply, benutzer, "einrichten", bleiben) });
+          return reply.send({
+            einrichtungNoetig: true,
+            zwischenToken: await zwischenToken(reply, benutzer, "einrichten", bleiben),
+            radiusVerfuegbar: await radiusBereit(),
+          });
         }
       }
 
@@ -207,6 +216,31 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
     }
   );
 
+  // ── POST /login/radius ──────────────────────────────────────────
+  // Weitere Alternative zum Code aus der App: Code vom RADIUS-Server (Firmen-Token)
+  app.post<{ Body: { zwischenToken: string; code: string } }>(
+    "/login/radius",
+    { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: ZWISCHEN_SCHEMA(true) },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "zweiter-faktor");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+
+      const ok = await radiusCodePruefen(z.benutzer.email, request.body.code);
+      if (!ok) {
+        await prisma.auditLog.create({
+          data: {
+            benutzerId: z.benutzer.id, aktion: AuditAktion.LOGIN, ip: request.ip,
+            userAgent: request.headers["user-agent"] ?? null,
+            details: { erfolg: false, grund: "RADIUS-Code falsch oder Server nicht erreichbar" },
+          },
+        });
+        // 400 statt 401: das Frontend soll im Code-Schritt bleiben
+        return reply.status(400).send({ fehler: "Code falsch oder Server nicht erreichbar" });
+      }
+      return reply.send(await anmeldungAbschliessen(request, reply, z.benutzer, z.bleiben, { radius: true }));
+    }
+  );
+
   // ── POST /login/einrichten/start – Pflicht-Einrichtung beim Login ─
   app.post<{ Body: { zwischenToken: string } }>(
     "/login/einrichten/start",
@@ -283,6 +317,38 @@ export async function authRouten(app: FastifyInstance): Promise<void> {
       });
       await prisma.auditLog.create({
         data: { benutzerId: z.benutzer.id, aktion: AuditAktion.SICHERHEITSSCHLUESSEL_HINZUGEFUEGT, ip: request.ip, details: { beimLogin: true } },
+      });
+      return reply.send({
+        ...(await anmeldungAbschliessen(request, reply, { ...z.benutzer, tokenVersion: aktualisiert.tokenVersion }, z.bleiben)),
+        wiederherstellungscodes,
+      });
+    }
+  );
+
+  // ── POST /login/einrichten/radius/bestaetigen ──────────────────
+  // Pflicht-Einrichtung, weitere Alternative: kein eigener Start-Schritt nötig (kein QR-Code,
+  // keine Challenge) – der Firmen-Token existiert schon, hier wird nur ein echter Code geprüft.
+  app.post<{ Body: { zwischenToken: string; code: string } }>(
+    "/login/einrichten/radius/bestaetigen",
+    { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } }, schema: ZWISCHEN_SCHEMA(true) },
+    async (request, reply) => {
+      const z = await zwischenTokenPruefen(request.body.zwischenToken, "einrichten");
+      if (!z) return reply.status(401).send({ fehler: "Anmeldung abgelaufen – bitte noch einmal mit Passwort anmelden" });
+      if (!(await radiusBereit())) return reply.status(403).send({ fehler: "RADIUS ist in dieser Installation nicht eingerichtet" });
+
+      const ok = await radiusCodePruefen(z.benutzer.email, request.body.code);
+      if (!ok) return reply.status(400).send({ fehler: "Code falsch oder Server nicht erreichbar" });
+
+      await prisma.benutzer.update({ where: { id: z.benutzer.id }, data: { radiusAktiv: true } });
+      // Erster Faktor überhaupt – wie bei App/Schlüssel alte Sitzungen ohne zweiten Faktor
+      // beenden und frische Wiederherstellungscodes mitgeben.
+      const wiederherstellungscodes = await wiederherstellungSicherstellen(z.benutzer.id);
+      const aktualisiert = await prisma.benutzer.update({
+        where: { id: z.benutzer.id }, data: { tokenVersion: { increment: 1 } },
+        select: { id: true, email: true, rolle: true, tokenVersion: true },
+      });
+      await prisma.auditLog.create({
+        data: { benutzerId: z.benutzer.id, aktion: AuditAktion.RADIUS_AKTIVIERT, ip: request.ip, details: { beimLogin: true } },
       });
       return reply.send({
         ...(await anmeldungAbschliessen(request, reply, { ...z.benutzer, tokenVersion: aktualisiert.tokenVersion }, z.bleiben)),
