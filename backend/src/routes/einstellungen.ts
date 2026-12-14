@@ -434,6 +434,9 @@ export async function einstellungenRouten(app: FastifyInstance): Promise<void> {
       const { aktiv, host, port, secret } = request.body;
       const host_ = host.trim();
       if (aktiv && !host_) return reply.status(400).send({ fehler: "Ohne Serveradresse kann RADIUS nicht eingeschaltet werden" });
+      if (aktiv && !secret?.trim() && !(await radiusKonfiguration()).secretGesetzt) {
+        return reply.status(400).send({ fehler: "Ohne Shared Secret kann RADIUS nicht eingeschaltet werden" });
+      }
 
       const eintraege: [string, string][] = [[RADIUS_AKTIV, aktiv ? "ja" : "nein"], [RADIUS_HOST, host_], [RADIUS_PORT, String(port)]];
       if (secret?.trim()) eintraege.push([RADIUS_SECRET, radiusSecretVerschluesseln(secret.trim())]);
