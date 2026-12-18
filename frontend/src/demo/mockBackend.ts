@@ -328,6 +328,8 @@ function abwesenheitAnfrage(method: string, id: string | undefined, searchParams
 // Beschlüsse je TOP und Anwesenheit je Sitzung, wie sie die Sitzungsseite einzeln abruft
 const topBeschluesse: Record<string, Eintrag[]> = klon(F.DEMO_TOP_BESCHLUESSE);
 const anwesenheit: Record<string, Record<string, string>> = klon(F.DEMO_ANWESENHEIT);
+// Widersprüche gegen die Zuschaltung per Video/Telefon (§ 30 Abs. 2 Nr. 2 BetrVG), je Sitzung: Benutzer-ID → Zeitpunkt
+const videoWidersprueche: Record<string, Record<string, string>> = {};
 
 const DEMO_HINWEIS = "In der Online-Demo nicht verfügbar – im echten BR-DMS entsteht hier ein PDF bzw. geht eine E-Mail raus.";
 
@@ -475,6 +477,44 @@ function sitzungAnfrage(method: string, id: string | undefined, sub: string | un
 
   // Ladung vor einem Spontan-TOP: in der Demo gilt die Einladung als vollständig verschickt
   if (sub === "ladung-pruefung") return json({ vollstaendig: true, maengel: [], sitzungsdatum: s.sitzungsdatum });
+
+  // Sitzung per Video/Telefon (§ 30 Abs. 2 BetrVG) – Form, GO-Regeln und Widerspruchsstand.
+  // Fehlt dieser Zweig, liefert der Fallback weiter unten ein leeres Array statt eines Objekts
+  // mit "widerspruch" – die Karte stürzt dann beim Lesen von widerspruch.gesperrt ab.
+  if (sub === "video") {
+    if (method !== "GET") return json({ ok: true, nachricht: DEMO_HINWEIS });
+    const form = s.form ?? "PRAESENZ";
+    const stand = videoWidersprueche[s.id] ?? {};
+    const anzahl = Object.keys(stand).length;
+    const sollStaerke = db.benutzer.filter(b => b.aktiv && ORDENTLICH.includes(b.rolle)).length;
+    const schwelle = Math.max(1, Math.ceil(sollStaerke / 4));
+    const vorDerSitzung = s.status === "ENTWURF" || s.status === "TAGESORDNUNG_FIXIERT";
+    const fristAbgelaufen = !!s.widerspruchBis && new Date() > new Date(s.widerspruchBis);
+    return json({
+      form, einwahlLink: s.einwahlLink ?? null, widerspruchBis: s.widerspruchBis ?? null,
+      regeln: {
+        goVorhanden: db.geschaeftsordnung.length > 0, erlaubt: videoLinks.goErlaubt,
+        nichtVertraulich: false, bedingungen: null, beschlossenAm: db.geschaeftsordnung[0]?.beschlossenAm ?? null,
+      },
+      widerspruch: {
+        anzahl, sollStaerke, schwelle, gesperrt: anzahl >= schwelle,
+        offen: form !== "PRAESENZ" && vorDerSitzung && !fristAbgelaufen,
+        darf: true, eigenerAm: stand[F.DEMO_ME.id] ?? null,
+        namen: Object.entries(stand).map(([bid, am]) => ({ name: db.benutzer.find(b => b.id === bid)?.name ?? "", am })),
+      },
+      meineTeilnahme: null,
+      bestaetigungen: [],
+    });
+  }
+  if (sub === "widerspruch") {
+    const stand = (videoWidersprueche[s.id] ??= {});
+    if (method === "POST") stand[F.DEMO_ME.id] = jetzt();
+    if (method === "DELETE") delete stand[F.DEMO_ME.id];
+    const anzahl = Object.keys(stand).length;
+    const sollStaerke = db.benutzer.filter(b => b.aktiv && ORDENTLICH.includes(b.rolle)).length;
+    const schwelle = Math.max(1, Math.ceil(sollStaerke / 4));
+    return json({ anzahl, sollStaerke, schwelle, gesperrt: anzahl >= schwelle }, method === "POST" ? 201 : 200);
+  }
 
   // Einladung: Versand wird nur nachgestellt – es geht keine echte E-Mail raus
   if (sub === "einladung") {
